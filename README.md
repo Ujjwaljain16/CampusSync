@@ -1,348 +1,820 @@
-# 🎓 CampusSync - Where Credentials Meet Career Opportunities
-
 <div align="center">
 
-![CampusSync Logo](./my-app/public/logo-clean.svg)
+<img src="./my-app/public/logo-clean.svg" alt="CampusSync" width="260" />
 
-**Next-Generation Multi-Tenant SaaS for Seamless Campus Recruitment and Credential Verification**
+# CampusSync
 
-[![Next.js](https://img.shields.io/badge/Next.js-15.5-black)](https://nextjs.org/)
-[![TypeScript](https://img.shields.io/badge/TypeScript-5-blue)](https://www.typescriptlang.org/)
-[![PostgreSQL](https://img.shields.io/badge/PostgreSQL-Supabase-blue)](https://www.postgresql.org/)
-[![Supabase](https://img.shields.io/badge/Supabase-Auth%20%2B%20RLS-green)](https://supabase.com/)
+### Multi-tenant campus recruitment with verifiable digital credentials
+
+A platform for universities to validate student achievements, issue
+cryptographically signed credentials, and connect recruiters with
+verified candidates.
+
+[![CI](https://github.com/Ujjwaljain16/CampusSync/actions/workflows/ci.yml/badge.svg)](https://github.com/Ujjwaljain16/CampusSync/actions/workflows/ci.yml)
+[![Next.js](https://img.shields.io/badge/Next.js-15.5-000000?logo=nextdotjs&logoColor=white)](https://nextjs.org/)
+[![TypeScript](https://img.shields.io/badge/TypeScript-5-3178C6?logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
+[![PostgreSQL](https://img.shields.io/badge/PostgreSQL-4169E1?logo=postgresql&logoColor=white)](https://www.postgresql.org/)
+[![Supabase](https://img.shields.io/badge/Supabase-3FCF8E?logo=supabase&logoColor=white)](https://supabase.com/)
+[![License](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+
+[Preview](#preview) · [Features](#features) · [Architecture](#architecture) · [Credential Verification](#credential-verification) · [Benchmarks](#database-performance) · [Getting Started](#getting-started)
 
 </div>
 
 ---
 
-## 🚀 Overview
-CampusSync is a multi-tenant platform for universities and recruiters. Students upload certificates, Gemini Vision extracts the fields, faculty review and approve them, and each approved certificate is issued as a JWS-signed credential modelled on the W3C Verifiable Credentials data model (with a `did:web` issuer and a public key set at `/.well-known/jwks.json`) that anyone can verify. Organizations get their own student, faculty and admin dashboards; recruiters search verified talent in the organizations that granted them access.
+## Overview
 
-**Status:** a working pilot. The authorization model, database schema and performance are documented, tested in CI and benchmarked (see the documents below).
+Students collect certificates from courses, internships, competitions,
+and professional training. Universities need to validate those
+achievements, while recruiters need a reliable way to verify them.
 
-### 🎯 Problem Solved
+CampusSync brings these workflows into a single multi-tenant platform.
 
-- **Certificate Fraud Prevention**: Faculty-approved certificates are issued as JWS-signed Verifiable Credentials (W3C VC Data Model style)
-- **Manual Verification Bottleneck**: Google Gemini Vision extracts certificate fields automatically; faculty review and approve
-- **Recruiter Trust Issues**: Rate-limited public endpoints (and a standalone verifier in [`verifier/`](./verifier)) to check a credential's signature and revocation status
-- **Multi-Organization Complexity**: Every API route is scoped to the caller's organization, backed by Supabase Row-Level Security on user-session queries (see [DATABASE-SCHEMA.md](./my-app/docs/DATABASE-SCHEMA.md))
+Students upload certificates, Google Gemini extracts structured
+information, and faculty review the submitted documents. Approved
+certificates can then be issued as digitally signed credentials that
+can be independently verified.
 
+Recruiters discover verified candidates within organizations that
+have explicitly granted them access.
 
-## 🏗️ System Architecture
-
+```text
+Upload → Extract → Review → Approve → Sign → Verify → Recruit
 ```
-┌─────────────────────────────────────────────────────────────────────────┐
-│                           CLIENT LAYER (React 19)                       │
-│  ┌──────────────┐  ┌──────────────┐  ┌──────────────┐  ┌─────────────┐│
-│  │ Admin Portal │  │Faculty Portal│  │Student Portal│  │Recruiter Hub││
-│  │  Dashboard   │  │  Approvals   │  │  Uploads     │  │  Verify API ││
-│  └──────┬───────┘  └──────┬───────┘  └──────┬───────┘  └──────┬──────┘│
-└─────────┼──────────────────┼──────────────────┼──────────────────┼──────┘
-          │                  │                  │                  │
-          └──────────────────┴──────────────────┴──────────────────┘
-                                      │
-┌─────────────────────────────────────┼───────────────────────────────────┐
-│                    MIDDLEWARE LAYER (Auth + Route Guard)                │
-│  ┌──────────────────────────────────────────────────────────────────┐  │
-│  │ • Session refresh/check  • Role checks in each API route (RBAC) │  │
-│  │ • Page route guards      • Org context resolved per API request  │  │
-│  │ • HttpOnly cookies       • /api/* enforces its own authN/authZ   │  │
-│  └──────────────────────────────────────────────────────────────────┘  │
-└─────────────────────────────────────┬───────────────────────────────────┘
-                                      │
-┌─────────────────────────────────────┼───────────────────────────────────┐
-│                    API LAYER (Next.js 15 App Router)                    │
-│  ┌──────────────┐  ┌──────────────┐  ┌──────────────┐  ┌─────────────┐│
-│  │ Certificate  │  │  Recruiter   │  │Organization  │  │   Admin     ││
-│  │   Routes     │  │   Routes     │  │   Routes     │  │   Routes    ││
-│  │ (13 routes)  │  │ (14 routes)  │  │ (13 routes)  │  │ (17 routes) ││
-│  └──────┬───────┘  └──────┬───────┘  └──────┬───────┘  └──────┬──────┘│
-└─────────┼──────────────────┼──────────────────┼──────────────────┼──────┘
-          │                  │                  │                  │
-          └──────────────────┴──────────────────┴──────────────────┘
-                                      │
-┌─────────────────────────────────────┼───────────────────────────────────┐
-│                    BUSINESS LOGIC LAYER (TypeScript)                    │
-│  ┌──────────────┐  ┌──────────────┐  ┌──────────────┐  ┌─────────────┐│
-│  │  Gemini OCR  │  │ VC signing   │  │Org/role ctx  │  │ Rate limiter││
-│  │   Vision)    │  │ (JWS via     │  │  resolution) │  │(memory + DB)││
-│  │              │  │    JOSE)     │  │              │  │             ││
-│  └──────┬───────┘  └──────┬───────┘  └──────┬───────┘  └──────┬──────┘│
-└─────────┼──────────────────┼──────────────────┼──────────────────┼──────┘
-          │                  │                  │                  │
-          └──────────────────┴──────────────────┴──────────────────┘
-                                      │
-┌─────────────────────────────────────┼───────────────────────────────────┐
-│                   DATABASE LAYER (PostgreSQL + Supabase)                │
-│  ┌────────────────────────────────────────────────────────────────────┐│
-│  │  ROW-LEVEL SECURITY (RLS) POLICIES                                 ││
-│  │  Enabled on certificates, profiles, role_requests, user_roles,   ││
-│  │  verifiable_credentials (policies live in Supabase, see notes)   ││
-│  └────────────────────────────────────────────────────────────────────┘│
-│  ┌──────────────┐  ┌──────────────┐  ┌──────────────┐  ┌─────────────┐│
-│  │ certificates │  │  profiles    │  │organizations │  │ user_roles  ││
-│  │              │  │              │  │              │  │             ││
-│  └──────────────┘  └──────────────┘  └──────────────┘  └─────────────┘│
-│  ┌──────────────┐  ┌──────────────┐  ┌──────────────┐  ┌─────────────┐│
-│  │ audit_logs   │  │ verifiable_  │  │ role_requests│  │organization_││
-│  │ (append-only)│  │ credentials  │  │              │  │   domains   ││
-│  └──────────────┘  └──────────────┘  └──────────────┘  └─────────────┘│
-│  ┌──────────────────────────────────────────────────────────────────┐ │
-│  │ The original baseline schema is not in this repository; SQL      │ │
-│  │ patches are versioned in my-app/supabase/migrations              │ │
-│  └──────────────────────────────────────────────────────────────────┘ │
-└───────────────────────────────────────────────────────────────────────-─┘
-                                      │
-┌─────────────────────────────────────┼───────────────────────────────────┐
-│                      EXTERNAL SERVICES LAYER                            │
-│  ┌──────────────┐  ┌──────────────┐  ┌──────────────┐  ┌─────────────┐│
-│  │Google Gemini │  │ SMTP (email) │  │Supabase Auth │  │   Storage   ││
-│  │ Vision (OCR) │  │ (nodemailer) │  │   (JWT)      │  │(signed URLs)││
-│  └──────────────┘  └──────────────┘  └──────────────┘  └─────────────┘│
-└─────────────────────────────────────────────────────────────────────────┘
+
+**Project status:** Working pilot with documented authorization
+policies, automated tests, database benchmarks, and a standalone
+credential verifier.
+
+## Preview
+
+![CampusSync application preview](https://github.com/user-attachments/assets/2215fee3-3ac0-4c8f-b8eb-ff49635fce14)
+
+| Platform preview | Application workflow |
+|---|---|
+| ![CampusSync interface](https://github.com/user-attachments/assets/68fe9b65-0400-404e-a4b6-76833c241d39) | ![CampusSync workflow](https://github.com/user-attachments/assets/365776ff-9902-4b67-b613-b35819277e85) |
+
+<details>
+<summary><strong>View the complete screenshot gallery</strong></summary>
+
+![CampusSync application screen](https://github.com/user-attachments/assets/7165c7d0-a63c-4544-90f4-428abee3f0e6)
+
+![CampusSync application screen](https://github.com/user-attachments/assets/e6934b5d-c6b8-408a-9711-b36e68709600)
+
+![CampusSync application screen](https://github.com/user-attachments/assets/0156943f-6e78-4a4d-ad3d-3eebbd52e15b)
+
+![CampusSync application screen](https://github.com/user-attachments/assets/81c5f47c-ac9a-47d5-9e0a-b8eadf2234e0)
+
+![CampusSync application screen](https://github.com/user-attachments/assets/6bd9b53e-c107-4662-9aaf-d38b8c3c02a7)
+
+![CampusSync application screen](https://github.com/user-attachments/assets/c955233f-8da1-4a2f-b59a-cc332dfc0942)
+
+![CampusSync application screen](https://github.com/user-attachments/assets/20e8ffda-c656-41ed-96c2-170131375313)
+
+![CampusSync application screen](https://github.com/user-attachments/assets/d7a95f63-d3e6-47b3-a3fb-5a9254614513)
+
+![CampusSync application screen](https://github.com/user-attachments/assets/1e5defe6-8002-48c1-82e4-de5cf8392d7e)
+
+![CampusSync application screen](https://github.com/user-attachments/assets/2eaeb796-fc84-43b7-9b05-c506ad408e75)
+
+</details>
+
+## Engineering highlights
+
+| Area | Implementation or measured result |
+|---|---|
+| Multi-tenancy | Organization-scoped authorization with PostgreSQL Row-Level Security |
+| Authorization | Six application roles with explicit organization membership |
+| Credential issuance | JWS signatures, `did:web` issuer identity, and public verification keys |
+| Independent verification | Standalone Node.js verifier |
+| Credential lookup | **1,172 ms → 0.207 ms** median database latency |
+| Pending certificate retrieval | **1.85 ms → 0.476 ms** median database latency |
+| Benchmark dataset | **1,000,006 certificates** across 43 simulated organizations |
+| File access | Private storage with authorized, five-minute signed URLs |
+| API surface | 100 route files containing 134 HTTP handlers |
+
+The database figures come from controlled PostgreSQL benchmarks using
+seeded data. They measure SQL performance independently of HTTP,
+Supabase API, and frontend latency.
+
+[Benchmark report](./my-app/docs/BENCHMARKS.md) ·
+[System architecture](./my-app/docs/ARCHITECTURE.md) ·
+[Security architecture](./my-app/docs/Security-Auth-flow.md)
+
+## Features
+
+### Student portal
+
+Students maintain a portfolio of academic and professional achievements.
+
+- Upload certificate images and PDF documents.
+- Review automatically extracted certificate information.
+- Track faculty review and approval status.
+- Access issued digital credentials.
+- Manage profile information and privacy preferences.
+- Publish an optional verified-credentials portfolio.
+
+### Faculty portal
+
+Faculty members provide the human review stage of credential issuance.
+
+- Review certificate submissions.
+- Inspect original documents alongside extracted information.
+- Approve or reject submitted certificates.
+- Manage verification requests within their organization.
+
+### Recruiter portal
+
+Recruiters discover candidates through permission-based access to
+participating organizations.
+
+- Search students by institution, skills, and verification status.
+- Inspect verified achievements.
+- Access multiple approved organizations.
+- Verify credential authenticity and revocation status.
+- View student-controlled profile information.
+
+### Organization administration
+
+Administrators manage their institution's users and access policies.
+
+- Manage organization memberships.
+- Approve and delegate roles.
+- Control recruiter access.
+- Review organization activity and audit records.
+- Manage administrative permissions.
+
+[Complete user workflows](./my-app/docs/User-Workflow.md)
+
+## Architecture
+
+CampusSync uses the Next.js App Router for its application interface
+and server-side API handlers, with Supabase providing authentication,
+PostgreSQL, and private document storage.
+
+```mermaid
+flowchart TB
+    subgraph Users
+        A[Student]
+        B[Faculty]
+        C[Recruiter]
+        D[Administrator]
+    end
+
+    subgraph Application
+        E[Next.js and React]
+        F[API Route Handlers]
+        G[Authentication]
+        H[Role and Organization Checks]
+    end
+
+    subgraph Services
+        I[Certificate Service]
+        J[Credential Issuer]
+        K[Recruitment Service]
+        L[Audit Logging]
+    end
+
+    subgraph Infrastructure
+        M[(PostgreSQL)]
+        N[Supabase Auth]
+        O[Private Storage]
+        P[Google Gemini]
+    end
+
+    A --> E
+    B --> E
+    C --> E
+    D --> E
+
+    E --> F
+    F --> G
+    G --> N
+    G --> H
+
+    H --> I
+    H --> J
+    H --> K
+    H --> L
+
+    I --> O
+    I --> P
+    I --> M
+    J --> M
+    K --> M
+    L --> M
+
+    J --> Q[Signed Credential]
+    Q --> R[Independent Verifier]
 ```
-For further technical and workflow see the architecture and workflow documents below:
 
----
+Application routes enforce authentication, role permissions, and
+organization boundaries. PostgreSQL Row-Level Security provides
+an additional enforcement layer for user-session database queries.
 
-## 📚 Architecture & Workflow Documents
+[Detailed architecture](./my-app/docs/ARCHITECTURE.md) ·
+[Database query flow](./my-app/docs/DB-Query-flow.md)
 
-Key internal documentation that explains the app flows, DB query patterns, error-handling design, multi-organization architecture, and security/auth flows. Click any link to open the detailed guide on GitHub:
+## Certificate lifecycle
 
-- [User Workflow](https://github.com/Ujjwaljain16/CampusSync/blob/main/my-app/docs/User-Workflow.md) — end-to-end user flows and signup/login verification requirements
-- [DB Query Flow](https://github.com/Ujjwaljain16/CampusSync/blob/main/my-app/docs/DB-Query-flow.md) — database access patterns and query examples used across services
-- [Error Handling Architecture](https://github.com/Ujjwaljain16/CampusSync/blob/main/my-app/docs/ERROR-HANDLING-ARCHITECTURE.md) — global error handling, boundaries, and toast UX
-- [Multi-Org Architecture](https://github.com/Ujjwaljain16/CampusSync/blob/main/my-app/docs/Multi-Org-Arch.md) — multi-tenancy design and RLS strategy
-- [Password Reset Flow](https://github.com/Ujjwaljain16/CampusSync/blob/main/my-app/docs/Password-reset.md) — the server-side reset flow and the Supabase redirect allow-list entry it needs
-- [Security & Auth Flow](https://github.com/Ujjwaljain16/CampusSync/blob/main/my-app/docs/Security-Auth-flow.md) — auth flow diagrams and security considerations
-- [Session cookies](https://github.com/Ujjwaljain16/CampusSync/blob/main/my-app/docs/SESSION-COOKIES.md) — HttpOnly server-managed sessions, polling instead of realtime, post-deploy smoke checklist
-- [Private storage](https://github.com/Ujjwaljain16/CampusSync/blob/main/my-app/docs/PRIVATE-STORAGE.md) — signed-URL access to certificate files and the private-bucket migration
-- [Rate limiting](https://github.com/Ujjwaljain16/CampusSync/blob/main/my-app/docs/RATE-LIMITING.md) — in-memory and Postgres-backed limiters, what is limited where, fail-open behaviour
-- [Monitoring](https://github.com/Ujjwaljain16/CampusSync/blob/main/my-app/docs/MONITORING.md) — optional webhook alerts, the deep health probe, logs
-- [Key rotation](https://github.com/Ujjwaljain16/CampusSync/blob/main/my-app/docs/KEY-ROTATION.md) — issuer key and Supabase key rotation runbook, including the credential re-sign tool
-- [Architecture](https://github.com/Ujjwaljain16/CampusSync/blob/main/my-app/docs/ARCHITECTURE.md) — code-derived overview: directory map, request flow, auth model, certificate/credential lifecycle, tables, env vars, limitations
-- [Database schema](https://github.com/Ujjwaljain16/CampusSync/blob/main/my-app/docs/DATABASE-SCHEMA.md) — the target data model, index design, RLS matrix, migration status and how the migrations are tested
-- [Verifiable credentials](https://github.com/Ujjwaljain16/CampusSync/blob/main/my-app/docs/VERIFIABLE-CREDENTIALS.md) — did:web issuer, JWKS, key rotation, revocation status list (optional)
-- [Selective disclosure](https://github.com/Ujjwaljain16/CampusSync/blob/main/my-app/docs/SELECTIVE-DISCLOSURE.md) and [Transparency log](https://github.com/Ujjwaljain16/CampusSync/blob/main/my-app/docs/TRANSPARENCY-LOG.md) — optional modules (off by default)
-- [Database benchmarks](https://github.com/Ujjwaljain16/CampusSync/blob/main/my-app/docs/BENCHMARKS.md) — before/after query latency on real PostgreSQL at 1M rows, migration timings, reproduction steps
-- [Audit closure report](https://github.com/Ujjwaljain16/CampusSync/blob/main/my-app/docs/AUDIT-CLOSURE.md) — what the security audit found and what is fixed
-- [Security policy](./SECURITY.md) — reporting, key rotation and the credential-exposure notice
+### 1. Upload and extraction
 
----
-## Demo :
+A student uploads a certificate to private storage.
 
-<img width="1920" height="1080" alt="Screenshot 2025-11-08 020659" src="https://github.com/user-attachments/assets/2215fee3-3ac0-4c8f-b8eb-ff49635fce14" />
-<img width="1920" height="1080" alt="Screenshot 2025-11-08 020728" src="https://github.com/user-attachments/assets/68fe9b65-0400-404e-a4b6-76833c241d39" />
-<img width="1920" height="1080" alt="image" src="https://github.com/user-attachments/assets/365776ff-9902-4b67-b613-b35819277e85" />
-<img width="1920" height="1080" alt="image" src="https://github.com/user-attachments/assets/7165c7d0-a63c-4544-90f4-428abee3f0e6" />
-<img width="1920" height="1080" alt="Screenshot 2025-11-08 021252" src="https://github.com/user-attachments/assets/e6934b5d-c6b8-408a-9711-b36e68709600" />
-<img width="1436" height="98" alt="Screenshot 2025-11-08 021437" src="https://github.com/user-attachments/assets/0156943f-6e78-4a4d-ad3d-3eebbd52e15b" />
-<img width="1920" height="1080" alt="Screenshot 2025-11-08 021400" src="https://github.com/user-attachments/assets/81c5f47c-ac9a-47d5-9e0a-b8eadf2234e0" />
-<img width="1920" height="1080" alt="Screenshot 2025-11-08 023426" src="https://github.com/user-attachments/assets/6bd9b53e-c107-4662-9aaf-d38b8c3c02a7" />
-<img width="1920" height="1080" alt="Screenshot 2025-11-08 021635" src="https://github.com/user-attachments/assets/c955233f-8da1-4a2f-b59a-cc332dfc0942" />
-<img width="1920" height="1080" alt="Screenshot 2025-11-08 021615" src="https://github.com/user-attachments/assets/20e8ffda-c656-41ed-96c2-170131375313" />
-<img width="1920" height="1080" alt="Screenshot 2025-11-08 021654" src="https://github.com/user-attachments/assets/d7a95f63-d3e6-47b3-a3fb-5a9254614513" />
-<img width="1920" height="1080" alt="Screenshot 2025-11-08 022348" src="https://github.com/user-attachments/assets/1e5defe6-8002-48c1-82e4-de5cf8392d7e" />
-<img width="1920" height="1080" alt="Screenshot 2025-11-08 023613" src="https://github.com/user-attachments/assets/2eaeb796-fc84-43b7-9b05-c506ad408e75" />
+The application sends the document to Google Gemini for structured
+field extraction.
 
----
+| Extracted field | Example |
+|---|---|
+| Certificate title | Cloud Computing Fundamentals |
+| Issuing institution | Example University |
+| Recipient | Student name |
+| Issue date | 2026-01-15 |
+| Description | Course completion details |
 
-## 🛠️ Tech Stack
+The extracted information is advisory. Faculty members review the
+original document before approving a certificate.
 
-### **Frontend**
-- **Framework**: Next.js 15.5 (App Router, Server Components; mutations go through API route handlers)
-- **UI Library**: React 19.1
-- **Styling**: Tailwind CSS 4
-- **Components**: Radix UI (accessible primitives)
-- **Type Safety**: TypeScript 5
+### 2. Human verification
 
-### **Backend**
-- **Runtime**: Node.js >= 20.9 (CI uses the version in `my-app/.nvmrc`)
-- **API**: Next.js 15 route handlers (100 route files, 134 HTTP handlers)
-- **Authentication**: Supabase Auth; the session lives only in HttpOnly cookies written by the server (email/password through `POST /api/auth/login`, Google OAuth implemented); the browser has no Supabase client
-- **Database**: PostgreSQL via Supabase
-- **Security**: Supabase Row-Level Security; schema changes are versioned SQL in `my-app/supabase/migrations`
-- **Data access**: `@supabase/supabase-js` client (no ORM)
+```mermaid
+flowchart TD
+    A[Certificate Upload] --> B[Private Storage]
+    B --> C[Gemini Extraction]
+    C --> D[Structured Certificate Data]
+    D --> E[Faculty Review]
 
-### **AI & OCR**
-- **AI Model**: Google Gemini Vision (model configurable via `GEMINI_MODEL`, default `gemini-2.0-flash`) for certificate field extraction
-- **Extraction**: Gemini Vision
-- **Image Processing**: Sharp (used by `next/image`)
+    E -->|Rejected| F[Rejected Submission]
+    E -->|Approved| G[Verified Certificate]
 
-### **Cryptography & Security**
-- **VC Signing**: JWS via the JOSE library; the algorithm is the `alg` of the `VC_ISSUER_JWK` key you provide (EdDSA, ES256 or RS256 are accepted; the hosted deployment uses RS256)
-- **Key Management**: The issuer key is supplied through the `VC_ISSUER_JWK` environment variable. Rotation is manual: put the old key's public JWK in `VC_ISSUER_PREVIOUS_PUBLIC_JWKS` so earlier credentials keep verifying, and optionally re-sign the stored credentials with the new key (`POST /api/admin/vcs/resign`, super admin; runbook in [KEY-ROTATION.md](./my-app/docs/KEY-ROTATION.md))
-- **Issuer identity**: `did:web:<your host>`, with `/.well-known/did.json` and `/.well-known/jwks.json` published by the app
+    G --> H[Credential Issuance]
+    H --> I[Digital Signature]
+    I --> J[Student Credential]
+```
 
-### **Storage & CDN**
-- **File Storage**: Supabase Storage (`certificates` bucket); files are opened only through short-lived signed URLs issued after an authorization check
-- **Image Optimization**: Next.js Image
-- **PDF Generation**: jsPDF, PDF-lib
+### 3. Credential issuance
 
-  
-## 🧬 Notable Innovations
+Once a certificate is approved, the backend can issue a signed
+credential containing the verified achievement.
 
-* 🔄 **Guarded by construction**: every API route performs its own authentication and authorization (shared `withAuth`/`withRole` wrappers and organization checks), and a route-inventory test (`my-app/tests/security/route-inventory.test.ts`) fails the build when a route has no guard and is not on an explicit public allow-list.
-* 🧾 **Verifiable offline**: a standalone verifier ([`verifier/`](./verifier)) checks a credential's signature with only the issuer's public keys, without calling the CampusSync API or database.
-* 📈 **Measured**: database changes are benchmarked against the original schema on PostgreSQL at about one million certificates ([BENCHMARKS.md](./my-app/docs/BENCHMARKS.md)).
+The database enforces a maximum of one active credential per
+certificate.
 
----
+### 4. Verification and revocation
 
-## ✨ Key Features
+A recipient or recruiter can inspect a credential through the public
+verification interface or the standalone verifier.
 
-### 🔐 **Multi-Organization Management**
-- **Data Isolation**: organization-scoped checks in every API route, backed by RLS on user-session queries (RLS matrix in [DATABASE-SCHEMA.md](./my-app/docs/DATABASE-SCHEMA.md))
-- **Org Admin Controls**: Primary admin designation, role delegation, member management
-- **Recruiter Access Model**: Cross-org recruitment: one approved `user_roles` row per organization the recruiter may access
+Credentials can be revoked by the issuing system. Verification checks
+both the signature and available revocation information.
 
-### 🧠 **AI-Powered Certificate Verification**
-- **Gemini Vision Extraction**: uploaded certificate images and PDFs are sent to Google Gemini, which returns title, institution, recipient, date and description. A faculty member reviews every certificate before it is approved
+## Credential verification
 
-### 🎓 **W3C Verifiable Credentials (VC)**
-- **W3C VC data model**: credentials follow the VC Data Model 1.0 shape with a JWS proof (JSON-LD proof suites are not implemented)
-- **JWS signatures**: signed with the issuer key from `VC_ISSUER_JWK`; credentials are issued only for faculty-verified certificates
-- **Revocation Support**: Revocation status is stored on the credential row and checked on verification; an optional signed status list (`VC_STATUS_LIST_ENABLED`) is implemented but off by default
-- **One active credential per certificate**: enforced by the database; issuing and revoking are done by the backend only
-- **Public Verification API**: Rate-limited endpoints that verify a credential's signature and revocation status; the `/verify` page uses them. The standalone verifier in [`verifier/`](./verifier) checks a credential with only the issuer's public keys, without calling the CampusSync API or database
+CampusSync issues credentials modeled on the W3C Verifiable
+Credentials Data Model 1.0, using JSON Web Signatures (JWS).
 
-### 🧪 **Optional modules (feature-flagged, off by default)**
-- **Selective disclosure** (SD-JWT style, `SD_JWT_ENABLED`): students share chosen fields of a credential. See [SELECTIVE-DISCLOSURE.md](./my-app/docs/SELECTIVE-DISCLOSURE.md)
-- **Transparency log** (`TRANSPARENCY_LOG_ENABLED`): an append-only Merkle log of issued credentials with signed tree heads. See [TRANSPARENCY-LOG.md](./my-app/docs/TRANSPARENCY-LOG.md)
-- **Revocation status list** (`VC_STATUS_LIST_ENABLED`): a signed bitstring list. See [VERIFIABLE-CREDENTIALS.md](./my-app/docs/VERIFIABLE-CREDENTIALS.md)
+### Trust architecture
 
-Each is behind a feature flag and has its own tables and tests.
+```mermaid
+flowchart LR
+    A[Verified Certificate] --> B[Credential Issuer]
+    C[Private Signing Key] --> B
 
-### 💼 **Recruiter Portal**
-- **Verified Talent Pool**: Browse students with cryptographically verified credentials, only in organizations where the recruiter has an approved access row
-- **Search**: Filter students by institution, skills and verification status; contact details and GPA are shown only to students who opted in (`/student/privacy`)
-- **Multi-Org Recruitment**: Access to multiple organization talent pools (permission-based, via per-organization `user_roles` rows)
-- **Public portfolio**: a student can opt in to a public, verified-credentials-only portfolio at `/public/portfolio/<id>` (default private)
-- **Approval status**: the waiting pages (`/waiting`, `/faculty/waiting`, `/recruiter/waiting`) poll the server (about every 10 seconds while visible); there is no realtime subscription in the browser
+    B --> D[Signed Credential]
+    D --> E[Verifier]
 
-### 🛡️ **Security & Reliability**
-- **Sessions**: Supabase Auth with email/password and Google OAuth; the session lives in **HttpOnly** cookies (SameSite=Lax, Secure) set by the server, so page script cannot read it ([SESSION-COOKIES.md](./my-app/docs/SESSION-COOKIES.md))
-- **Authorization**: six roles (super_admin, org_admin, admin, faculty, student, recruiter) from a single approved-role source of truth, with a separate per-route organization check
-- **Tenant isolation**: organization-scoped checks in every API route plus Postgres row-level security
-- **Signed-URL file access**: the application opens certificate files only through 300-second signed URLs issued after an authorization check ([PRIVATE-STORAGE.md](./my-app/docs/PRIVATE-STORAGE.md))
-- **Audit log**: written by the backend only, append-only, readable by the person who caused an entry and by organization admins
-- **Rate limiting**: a Postgres-backed global limiter (failing open to the in-memory one) on login completion, signup, email checks, OCR, public verification, the public portfolio and selective-disclosure routes, with a per-instance limiter on the rest ([RATE-LIMITING.md](./my-app/docs/RATE-LIMITING.md))
-- **Alerting**: an optional webhook for unexpected server errors (throttled and redacted) and a deep health probe for uptime monitors ([MONITORING.md](./my-app/docs/MONITORING.md))
-- **Key rotation**: a super-admin tool re-signs stored credentials after an issuer key change ([KEY-ROTATION.md](./my-app/docs/KEY-ROTATION.md))
+    F[Public JWKS] --> E
+    G[Revocation Information] --> E
 
----
-## 🚀 Getting Started
+    E --> H{Verification Result}
+    H --> I[Valid]
+    H --> J[Invalid or Revoked]
+    H --> K[Status Unavailable]
+```
 
-### **Prerequisites**
+| Component | Implementation |
+|---|---|
+| Credential format | W3C VC Data Model-inspired structure |
+| Digital signature | JSON Web Signature |
+| Signing library | JOSE |
+| Supported algorithms | EdDSA, ES256, RS256 |
+| Issuer identity | `did:web` |
+| Public key discovery | JSON Web Key Set |
+| Credential revocation | Database status and optional signed status list |
+| Key rotation | Current signing key with retained previous public keys |
+
+The application publishes issuer identity and verification keys through:
+
+```text
+/.well-known/did.json
+/.well-known/jwks.json
+```
+
+A valid signature establishes that the credential was signed by the
+corresponding key and that the signed content has not been altered.
+
+The accuracy of the underlying achievement depends on the issuer's
+review process and the verifier's trust in that issuer.
+
+CampusSync does not implement JSON-LD proof suites or claim independent
+W3C conformance certification.
+
+[Credential design](./my-app/docs/VERIFIABLE-CREDENTIALS.md) ·
+[Key rotation runbook](./my-app/docs/KEY-ROTATION.md)
+
+### Independent verification
+
+The repository includes a standalone Node.js verifier that can validate
+credentials using public issuer keys without accessing the application
+database.
+
 ```bash
-Node.js >= 20.9 (22 recommended; see my-app/.nvmrc)
-npm >= 10.x
-A Supabase project (Postgres, Auth, Storage)
+git clone https://github.com/Ujjwaljain16/CampusSync.git
+cd CampusSync/verifier
+
+npm install
 ```
 
-### **1. Clone Repository**
+Verify an existing credential using a trusted local JWKS file:
+
 ```bash
-git clone https://github.com/ujjwaljain16/campusSync.git
-cd campusSync/my-app
+node bin/campussync-verify.mjs credential.jws \
+  --jwks issuer-jwks.json \
+  --issuer did:web:issuer.example
 ```
 
-### **2. Install Dependencies**
+Replace the example credential, key file, and issuer identifier with
+the values for the issuer you trust.
+
+The verifier checks supported algorithms, signing key selection,
+signature integrity, and applicable credential claims.
+
+Offline revocation checks require credentials with a supported status
+entry and the corresponding status information. Older credentials may
+require an online status check.
+
+[Standalone verifier documentation](./verifier/README.md)
+
+### Optional credential modules
+
+Additional credential capabilities are available behind feature flags
+and are disabled by default.
+
+| Module | Purpose |
+|---|---|
+| [Selective disclosure](./my-app/docs/SELECTIVE-DISCLOSURE.md) | Share selected credential attributes using an SD-JWT-style implementation |
+| [Transparency log](./my-app/docs/TRANSPARENCY-LOG.md) | Record issuance in an append-only Merkle log with signed tree heads |
+| [Signed status list](./my-app/docs/VERIFIABLE-CREDENTIALS.md) | Publish signed credential revocation information |
+
+## Multi-tenant authorization
+
+Each organization operates within a shared application and database
+while maintaining its own memberships and access boundaries.
+
+```mermaid
+flowchart TD
+    A[Authenticated User] --> B[Approved Role Lookup]
+    B --> C[Route Permission Check]
+    C --> D[Organization Access Check]
+
+    D -->|Denied| E[Reject Request]
+    D -->|Allowed| F[Authorized Operation]
+
+    F --> G[Organization-Scoped Query]
+    G --> H[PostgreSQL RLS for User Sessions]
+```
+
+### Role model
+
+| Role | Primary responsibility |
+|---|---|
+| `super_admin` | Platform-wide administration |
+| `org_admin` | Organization management |
+| `admin` | Delegated administrative operations |
+| `faculty` | Certificate review and verification |
+| `student` | Personal credentials and profile management |
+| `recruiter` | Authorized candidate discovery |
+
+Recruiters receive access through approved organization-specific
+role assignments.
+
+A recruiter authorized for one university does not automatically
+receive access to another university's candidate pool.
+
+### Enforcement layers
+
+1. **Authentication** — Validate the server-managed session.
+2. **Authorization** — Check the user's approved role.
+3. **Tenant isolation** — Verify organization membership.
+4. **Database policies** — Apply RLS to user-session queries.
+5. **Audit logging** — Record relevant backend activity.
+
+Privileged service-role operations bypass PostgreSQL RLS and therefore
+depend on explicit server-side authorization.
+
+[Multi-organization architecture](./my-app/docs/Multi-Org-Arch.md) ·
+[Database schema and RLS matrix](./my-app/docs/DATABASE-SCHEMA.md)
+
+## Security and privacy
+
+### Authentication
+
+- Supabase Auth with email/password and Google OAuth.
+- Server-managed HttpOnly session cookies.
+- Secure cookie configuration.
+- Server-side password reset handling.
+- Route-level authentication and permission checks.
+
+### Document security
+
+Certificates are stored in a private Supabase Storage bucket.
+
+The application verifies access permissions before generating a
+short-lived signed URL for a document.
+
+| Control | Behavior |
+|---|---|
+| Storage visibility | Private |
+| Signed URL validity | 300 seconds |
+| Document access | Authorization required |
+| Public portfolio | Disabled by default |
+| Personal information | Controlled through student privacy preferences |
+
+### Application protection
+
+- PostgreSQL-backed rate limiting with an in-memory fallback.
+- Rate-limited public credential verification.
+- Backend-only audit log writes.
+- Automated route authorization checks.
+- Dependency auditing and CodeQL analysis.
+- Optional redacted error notifications.
+- Issuer key rotation procedures.
+
+Rate limiting falls back to local enforcement when its shared
+PostgreSQL-backed mechanism is unavailable.
+
+### Data processing
+
+Certificate documents are sent to Google's Gemini API for extraction.
+This external processing should be considered when evaluating the
+platform for institutional deployment.
+
+[Security policy](./SECURITY.md) ·
+[Security audit report](./my-app/docs/AUDIT-CLOSURE.md) ·
+[Private storage](./my-app/docs/PRIVATE-STORAGE.md) ·
+[Session management](./my-app/docs/SESSION-COOKIES.md)
+
+## Database performance
+
+CampusSync's schema changes were benchmarked using PostgreSQL 17
+against a reconstructed baseline schema and an optimized schema.
+
+Both configurations used identical seeded data.
+
+### Benchmark dataset
+
+| Entity | Records |
+|---|---:|
+| Certificates | 1,000,006 |
+| Audit records | 1,000,003 |
+| Credentials | 280,005 |
+| Users and profiles | 102,007 |
+| Organizations | 43 |
+
+### Query latency
+
+Median transaction latency across three benchmark rounds.
+
+| Query | Original | Optimized | Speedup |
+|---|---:|---:|---:|
+| Credential lookup by certificate | 1,172 ms | **0.207 ms** | **5,662×** |
+| Latest 50 pending certificates | 1.85 ms | **0.476 ms** | **3.89×** |
+| Student certificate retrieval | 0.398 ms | 0.272 ms | 1.46× |
+| Organization audit history | 0.406 ms | 0.356 ms | 1.14× |
+| Role lookup | 0.259 ms | 0.220 ms | 1.18× |
+
+### Credential lookup optimization
+
+The original lookup searched within a JSON credential document to
+identify its associated certificate.
+
+The optimized schema exposes the relationship through a dedicated
+`certificate_id` column and an indexed lookup.
+
+| Metric | Original | Optimized |
+|---|---:|---:|
+| Median latency | 1,172 ms | **0.207 ms** |
+| P95 latency | 2,499 ms | **0.231 ms** |
+| Query throughput | 6 queries/s | **37,280 queries/s** |
+
+This improvement applies to a specific database lookup. Credential
+signature validation, network requests, and application processing
+are outside the benchmark.
+
+### Regression identified
+
+The unpaginated query retrieving all pending certificates became
+slower after the schema changes.
+
+| Query | Original p50 | Optimized p50 |
+|---|---:|---:|
+| All pending certificates | 9.90 ms | 10.90 ms |
+
+The paginated query returned substantially faster results, while
+the existing unbounded application query remained an optimization
+opportunity.
+
+### Methodology
+
+- PostgreSQL 17.11.
+- Four-vCPU GitHub Actions runner.
+- `pgbench` with eight clients and four threads.
+- Three interleaved benchmark rounds.
+- Five-second warm-up followed by twenty-second measurement windows
+  for read queries.
+- Identical seeded datasets and warm caches.
+
+An earlier single-run insert performance improvement could not be
+reproduced consistently and was withdrawn.
+
+[Full benchmark report](./my-app/docs/BENCHMARKS.md) ·
+[Raw measurements](./my-app/docs/benchmarks/) ·
+[Benchmark workflow](./.github/workflows/benchmark-db.yml)
+
+## Technology stack
+
+| Layer | Technologies |
+|---|---|
+| Frontend | Next.js 15.5, React 19, TypeScript |
+| Styling | Tailwind CSS 4, Radix UI |
+| Backend | Node.js, Next.js Route Handlers |
+| Database | PostgreSQL, Supabase |
+| Authentication | Supabase Auth, Google OAuth |
+| Authorization | Role-based access control, PostgreSQL RLS |
+| Document extraction | Google Gemini Vision |
+| Digital credentials | JOSE, JWS, JWKS, `did:web` |
+| Storage | Supabase Storage |
+| Document processing | Sharp, jsPDF, PDF-lib |
+| Testing | Vitest, database migration tests |
+| Security analysis | CodeQL, dependency auditing |
+| CI/CD | GitHub Actions |
+
+## Getting started
+
+### Prerequisites
+
+- Node.js 20.9 or newer, with Node.js 22 recommended
+- npm 10+
+- A configured Supabase project
+- Google Gemini API access for certificate extraction
+- An issuer signing key for credential issuance
+
+> [!IMPORTANT]
+> The repository contains migrations applied to an existing database
+> schema. The original baseline production schema is not included.
+> A fresh Supabase project cannot currently be initialized from the
+> repository alone.
+>
+> The standalone verifier and automated migration tests can be explored
+> independently of the full application deployment.
+
+### 1. Clone and install
+
 ```bash
+git clone https://github.com/Ujjwaljain16/CampusSync.git
+cd CampusSync/my-app
+
 npm ci
 ```
 
-### **3. Environment Setup**
-Create `.env.local` file:
-```env
-# Supabase Configuration
-NEXT_PUBLIC_SUPABASE_URL=https://your-project.supabase.co
-NEXT_PUBLIC_SUPABASE_ANON_KEY=your-publishable-key   # the project's publishable (anon) key
-SUPABASE_SERVICE_ROLE_KEY=your-secret-key         # server only, bypasses RLS
+### 2. Configure environment variables
 
-# Google Gemini (required for certificate extraction)
+```bash
+cp .env.example .env.local
+```
+
+Configure the required values in `.env.local`.
+
+```dotenv
+# Supabase
+NEXT_PUBLIC_SUPABASE_URL=https://your-project.supabase.co
+NEXT_PUBLIC_SUPABASE_ANON_KEY=your-publishable-key
+SUPABASE_SERVICE_ROLE_KEY=your-server-only-key
+
+# Certificate extraction
 GEMINI_API_KEY=your-gemini-api-key
 
-# Verifiable Credential issuer key (single-line JSON JWK; generate a fresh one per environment)
-VC_ISSUER_JWK={...}
+# Credential issuer
+VC_ISSUER_JWK=your-private-jwk-json
 NEXT_PUBLIC_ISSUER_DID=did:web:your-domain.example
 
 # Application
 NEXT_PUBLIC_SITE_URL=http://localhost:3000
-
-# Optional: https incoming-webhook URL for error alerts (Slack, Discord, ...). Unset = no alerts. Treat it as a secret.
-# ALERT_WEBHOOK_URL=
 ```
-A complete, commented template is in [`my-app/.env.example`](./my-app/.env.example). Never commit `.env.local`.
 
-The database and storage bucket must exist in your own Supabase project. The original baseline schema SQL is **not** in this repository: `my-app/supabase/migrations` holds the patches (hardening, the 2026-10-15 schema cleanup, and the 2026-10-16 private-bucket and rate-limit migrations) that are applied on top of it, in the order listed in [DATABASE-SCHEMA.md](./my-app/docs/DATABASE-SCHEMA.md), so a brand-new project cannot be built from the repo alone. Create the first super admin with `node --env-file=.env.local scripts/setup-superadmin.mjs` (see `my-app/scripts/README.md`).
+Supply `VC_ISSUER_JWK` as a valid single-line private JWK JSON object.
+Generate a separate signing key for each environment.
 
-### **4. Start Development Server**
+Never expose the service-role key, Gemini API key, or private issuer
+key through browser-accessible environment variables.
+
+[Environment template](./my-app/.env.example)
+
+### 3. Configure the database
+
+For an existing compatible Supabase environment:
+
+1. Confirm that the baseline application schema is present.
+2. Review the documented migration order.
+3. Apply the required schema and security migrations.
+4. Configure the private `certificates` storage bucket.
+5. Review authentication redirect URLs.
+
+[Database schema](./my-app/docs/DATABASE-SCHEMA.md) ·
+[Migration guide](./my-app/docs/MIGRATIONS.md) ·
+[Storage configuration](./my-app/docs/PRIVATE-STORAGE.md)
+
+### 4. Configure the initial administrator
+
+Review the administrator setup requirements before running:
+
+```bash
+node --env-file=.env.local scripts/setup-superadmin.mjs
+```
+
+[Administration scripts](./my-app/scripts/README.md)
+
+### 5. Start the application
+
 ```bash
 npm run dev
 ```
-Open [http://localhost:3000](http://localhost:3000)
 
-### **5. Checks**
+Open [http://localhost:3000](http://localhost:3000).
+
+## Testing
+
+Run the application checks from the `my-app` directory.
+
 ```bash
-npm run typecheck   # tsc --noEmit
+# Type checking
+npm run typecheck
+
+# Linting
 npm run lint
-npm test            # vitest, all tests under tests/
+
+# Unit and integration tests
+npm test
+
+# Test coverage
 npm run test:coverage
-npm run build       # production build (also run in CI)
-npm run audit:prod  # dependency audit gate with reviewed, expiring exceptions
 
-# migrations, tested against an in-process PostgreSQL model of the production schema
-cd supabase/tests && npm ci && npm test
+# Production build
+npm run build
+
+# Dependency audit
+npm run audit:prod
 ```
-CI (`.github/workflows/ci.yml`) runs typecheck, lint, the app tests, a production build (`next build`), the migration checks, the dependency audit gate and gitleaks secret scanning; CodeQL runs in its own workflow.
 
-For local sign-in use `npm run dev` (or https): the session cookies are `Secure` outside `next dev`, and some browsers (Safari) drop them on a production build served over plain `http://localhost`. In your Supabase project, add `<site>/api/auth/callback**` to the Authentication redirect allow-list (password reset and Google sign-in use it); see [Password-reset.md](./my-app/docs/Password-reset.md) and [SESSION-COOKIES.md](./my-app/docs/SESSION-COOKIES.md).
+### Database migration tests
 
----
+The migration tests run against an in-process PostgreSQL model of
+the application schema.
 
-## 🔐 Security notes
+```bash
+cd supabase/tests
 
-- **Secrets**: only `my-app/.env.example` (placeholders) is committed; `.env*` files are git-ignored. `SUPABASE_SERVICE_ROLE_KEY` bypasses RLS and stays server-side. Report vulnerabilities and read the key-handling guidance in [SECURITY.md](./SECURITY.md).
-- **Every API route guards itself**: the middleware covers pages, not `/api/*`; new routes must use the shared wrappers (the route-inventory test enforces it).
-- **AI extraction is advisory**: Gemini output can be wrong, so faculty approve every certificate. Uploaded documents are sent to Google's Gemini API.
-- **Credentials are W3C-style**: JWS-signed credentials modelled on the VC data model; JSON-LD proof suites and third-party conformance testing are not implemented.
-- **Rate limits**: the global limiter fails open to the in-memory one if the database call fails; put an edge limit in front for stronger protection.
-- **Testing**: unit and integration tests with in-memory fakes, migration checks on a model of the production schema, and a production build in CI. There are no browser end-to-end tests yet.
-- **Optional modules** (selective disclosure, transparency log, status list) are off by default.
-- **Dependencies**: an audit gate runs in CI; accepted advisories are listed with reasons and review dates in `my-app/audit-allowlist.json`.
+npm ci
+npm test
+```
 
-## 🔮 Future Roadmap
+### Continuous integration
 
-### 1️⃣
-- Blockchain Integration (Ethereum/Polygon for immutable credential storage)
-- Advanced Analytics Dashboard (Grafana-style visualizations)
-- Email Automation (partially implemented: approval/rejection notifications via SMTP)
+| Workflow | Purpose |
+|---|---|
+| [CI](./.github/workflows/ci.yml) | Application checks and automated tests |
+| [CodeQL](./.github/workflows/codeql.yml) | Static security analysis |
+| [Database benchmarks](./.github/workflows/benchmark-db.yml) | Reproducible PostgreSQL performance measurements |
+| [Migrations](./.github/workflows/migrate.yml) | Database migration workflow |
 
-### 2️⃣
-- AI Fraud Detection (ML model for document forgery detection)
-- Automated Verification Pipeline (Full Automation)
-- End-to-end automation for most certificate types with auto-approval for trusted issuers
+## Repository structure
 
+```text
+CampusSync/
+├── my-app/
+│   ├── src/                  Next.js application and API handlers
+│   ├── public/               Branding and static assets
+│   ├── tests/                Application and authorization tests
+│   ├── scripts/              Administration and benchmark tooling
+│   ├── supabase/
+│   │   ├── migrations/       Versioned database changes
+│   │   ├── migrate/          Migration tooling
+│   │   └── tests/            Database migration tests
+│   └── docs/                 Architecture and engineering documentation
+├── verifier/
+│   ├── bin/                  Command-line entry point
+│   └── src/                  Independent credential verification
+├── .github/                  CI and security workflows
+├── SECURITY.md               Security and disclosure policy
+└── LICENSE
+```
 
-### 3️⃣
-- Portfolio Builder (an opt-in public portfolio with verified credentials exists; a richer builder does not)
-- Dynamic QR codes and embeddable credential widgets
-- Portfolio analytics (views, downloads, recruiter engagement metrics)
-- Social media integration and LinkedIn credential sharing
----
+## Documentation
 
-## 👨‍💻 Developer
+### Architecture
 
-**Ujjwal Jain**  
-Full-Stack Engineer | Backend Specialist | AI/ML Enthusiast
+| Resource | Description |
+|---|---|
+| [System architecture](./my-app/docs/ARCHITECTURE.md) | Components, services, and request lifecycle |
+| [Multi-organization architecture](./my-app/docs/Multi-Org-Arch.md) | Tenant isolation and access boundaries |
+| [Database schema](./my-app/docs/DATABASE-SCHEMA.md) | Tables, indexes, policies, and migrations |
+| [Database query flow](./my-app/docs/DB-Query-flow.md) | Application data-access patterns |
+| [User workflows](./my-app/docs/User-Workflow.md) | End-to-end user journeys |
 
-- 🔗 [GitHub](https://github.com/ujjwaljain16)
+### Credentials and security
+
+| Resource | Description |
+|---|---|
+| [Verifiable credentials](./my-app/docs/VERIFIABLE-CREDENTIALS.md) | Issuance, signing, and revocation |
+| [Standalone verifier](./verifier/README.md) | Independent credential verification |
+| [Selective disclosure](./my-app/docs/SELECTIVE-DISCLOSURE.md) | Attribute-level sharing |
+| [Transparency log](./my-app/docs/TRANSPARENCY-LOG.md) | Merkle log and signed tree heads |
+| [Authentication](./my-app/docs/Security-Auth-flow.md) | Authentication and authorization |
+| [Key rotation](./my-app/docs/KEY-ROTATION.md) | Issuer and service key management |
+| [Security audit](./my-app/docs/AUDIT-CLOSURE.md) | Audit findings and remediation |
+
+### Operations
+
+| Resource | Description |
+|---|---|
+| [Benchmarks](./my-app/docs/BENCHMARKS.md) | Database performance analysis |
+| [Rate limiting](./my-app/docs/RATE-LIMITING.md) | Request protection and fallback behavior |
+| [Monitoring](./my-app/docs/MONITORING.md) | Health checks and alerting |
+| [Private storage](./my-app/docs/PRIVATE-STORAGE.md) | Certificate access controls |
+| [Session cookies](./my-app/docs/SESSION-COOKIES.md) | Server-managed sessions |
+| [Error handling](./my-app/docs/ERROR-HANDLING-ARCHITECTURE.md) | Error boundaries and application feedback |
+
+## Current scope
+
+### Implemented
+
+- [x] Multi-organization account management
+- [x] Role-based authorization
+- [x] AI-assisted certificate extraction
+- [x] Faculty approval workflows
+- [x] Cryptographically signed credentials
+- [x] Independent credential verification
+- [x] Credential revocation
+- [x] Permission-based recruiter access
+- [x] Student privacy controls
+- [x] Private document storage
+- [x] PostgreSQL performance benchmarks
+
+### Experimental
+
+- [x] Selective credential disclosure
+- [x] Signed revocation status lists
+- [x] Merkle-based transparency log
+
+Experimental modules require explicit configuration and are disabled
+by default.
+
+### Known limitations
+
+- Fresh database initialization requires the original baseline schema.
+- Credential extraction depends on an external AI provider.
+- Automated field extraction requires human review.
+- Offline revocation checks depend on available status information.
+- Signing key rotation requires operator intervention.
+- Database benchmarks do not establish end-to-end application capacity.
+
+## Contributing
+
+Contributions are welcome, particularly in database reproducibility,
+credential interoperability, accessibility, testing, and documentation.
+
+Before submitting an application change, run:
+
+```bash
+npm run typecheck
+npm run lint
+npm test
+```
+
+For security-sensitive changes, review the authorization model and
+credential verification documentation.
+
+Report vulnerabilities through the [security policy](./SECURITY.md).
+
+## License
+
+Distributed under the [MIT License](./LICENSE).
+
 ---
 
 <div align="center">
 
-**Built with ❤️ using Next.js, TypeScript, PostgreSQL & AI**
-
-![CampusSync Logo](./my-app/public/logo-clean.svg)
+Built by [Ujjwal Jain](https://github.com/Ujjwaljain16)
 
 </div>
-
