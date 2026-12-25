@@ -76,33 +76,21 @@ export async function GET() {
     // Get student and faculty counts for each organization
     const orgIds = organizations?.map((org: { id: string }) => org.id) || [];
     
-    // Get student counts (only approved students from user_roles)
-    const { data: studentCounts } = await adminClient
-      .from('user_roles')
-      .select('organization_id')
-      .eq('role', 'student')
-      .eq('approval_status', 'approved')
-      .in('organization_id', orgIds);
-
-    // Get faculty counts (only approved faculty from user_roles)
-    const { data: facultyCounts } = await adminClient
-      .from('user_roles')
-      .select('organization_id')
-      .eq('role', 'faculty')
-      .eq('approval_status', 'approved')
-      .in('organization_id', orgIds);
-
-    // Create count maps
-    const studentCountMap = new Map<string, number>();
-    const facultyCountMap = new Map<string, number>();
-
-    studentCounts?.forEach((s: { organization_id: string }) => {
-      studentCountMap.set(s.organization_id, (studentCountMap.get(s.organization_id) || 0) + 1);
-    });
-
-    facultyCounts?.forEach((f: { organization_id: string }) => {
-      facultyCountMap.set(f.organization_id, (facultyCountMap.get(f.organization_id) || 0) + 1);
-    });
+    // Counted by the database: downloading the rows would stop at the API's row limit
+    const countApproved = async (role: string) => {
+      const counts = await Promise.all(orgIds.map(async (orgId: string) => {
+        const { count, error } = await adminClient
+          .from('user_roles')
+          .select('*', { count: 'exact', head: true })
+          .eq('role', role)
+          .eq('approval_status', 'approved')
+          .eq('organization_id', orgId);
+        if (error) throw error;
+        return [orgId, count ?? 0] as const;
+      }));
+      return new Map(counts);
+    };
+    const [studentCountMap, facultyCountMap] = await Promise.all([countApproved('student'), countApproved('faculty')]);
 
     // Add counts to organizations
     const organizationsWithCounts = organizations?.map((org: {

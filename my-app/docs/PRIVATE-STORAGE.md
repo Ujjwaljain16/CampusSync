@@ -8,9 +8,9 @@ only through short-lived signed URLs that the server creates after an authorizat
 
 | Step | What happens |
 |---|---|
-| Upload | The student uploads through `POST /api/certificates/ocr-gemini`. The server stores the object at `<userId>/<file>` using the student's own session, so the owner-folder storage policy applies. The route still returns a `publicUrl` string in the canonical object-URL form; it is only an identifier now and does not work in a browser. |
+| Upload | The student uploads through `POST /api/certificates/ocr-gemini`. The server stores the object at `<userId>/<file>` with the service-role client after checking the file; signed-in users have no direct write access to the bucket. The route still returns a `publicUrl` string in the canonical object-URL form; it is only an identifier now and does not work in a browser. |
 | Preview after upload | The upload page previews the selected file from a local browser object URL. It never opens the storage URL. |
-| Save | `POST /api/certificates/create` validates the canonical URL shape (own folder only), stores `file_url` and `storage_path` (`<userId>/<file>`). |
+| Save | `POST /api/certificates/create` validates the canonical URL shape (own folder only), needs a valid date, stores `file_url` and `storage_path` (`<userId>/<file>`). |
 | View | The UI calls `GET /api/certificates/[id]/file` when the user clicks "view". The response is `{ data: { url, expiresIn } }` with `expiresIn = 300` seconds and `Cache-Control: no-store`. The URL is created with the service-role client; nothing is cached or stored. |
 | Delete | `DELETE /api/certificates/delete` removes the object with the service-role client (unchanged). |
 
@@ -51,7 +51,7 @@ always go through the server route.
    - a faculty member of the same organization opens the file from the review pages;
    - a faculty member of another organization, or another student, gets "File unavailable";
    - an old public URL (`.../storage/v1/object/public/certificates/...`) now returns an error;
-   - the verification queries at the bottom of the migration show `public = false` and only the four owner policies.
+   - the verification queries at the bottom of the migration show `public = false` and, once `20261225_01_client_write_grants` is applied, only the owner's read policy.
 
 ## Rollback
 
@@ -67,6 +67,6 @@ This restores the exposure, so treat it as temporary and investigate the cause. 
 ## Known leftovers
 
 - `certificates.file_url` is still stored and still returned by some API payloads (`/api/certificates/mine`,
-  `/api/certificates/pending`, `/api/student/dashboard`) because other code uses it as an identifier. After the bucket flip
+  `/api/certificates/pending`) because other code uses it as an identifier. After the bucket flip
   it is a dead link and the UI never uses it as an `href` or `src` (a test enforces this).
 - Signed URLs are bearer links for up to five minutes; anyone who receives one in that window can open the file.

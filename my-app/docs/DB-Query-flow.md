@@ -24,7 +24,7 @@ graph TB
    (`getTargetOrganizationIds(context)` returns the list; recruiters may have several).
 3. **User-bound client** (`createSupabaseServerClient`): queries run as the signed-in user, so RLS policies are the
    second line of defence.
-4. **Admin client** (44 route files call `createSupabaseAdminClient()`; shared helpers such as `writeAudit`,
+4. **Admin client** (39 route files call `createSupabaseAdminClient()`; shared helpers such as `writeAudit`,
    `recruiterRoute` and the global rate limiter use it too): used for operations that RLS would block (creating users,
    role changes, cross-organization admin views, storage cleanup, signed URLs for certificate files, credential
    issue/revoke/re-sign, audit writes, rate-limit counters). Nothing but the route's own

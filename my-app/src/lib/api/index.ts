@@ -23,7 +23,6 @@ export {
 // Organization utilities
 export {
   getOrganizationContext,
-  getRequestedOrgId,
   getUserAccessibleOrganizations,
   isSuperAdmin,
   isOrgAdmin,
@@ -37,7 +36,6 @@ export {
   getRecruiterContext,
   getRecruiterOrganizations,
   hasRecruiterAccess,
-  getRequestedOrgId as getRecruiterRequestedOrgId,
 } from './utils/recruiter'
 
 // Organization-scoped authorization + role hierarchy

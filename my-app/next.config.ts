@@ -56,9 +56,11 @@ const nextConfig: NextConfig = {
               // bootstrap scripts; removing it requires nonce-based CSP (not implemented here).
               `script-src 'self' 'unsafe-inline'${isDev ? " 'unsafe-eval'" : ''} https://vercel.live https://va.vercel-scripts.com`,
               "style-src 'self' 'unsafe-inline'",
-              "img-src 'self' data: https: blob:",
+              ['img-src', "'self'", 'data:', 'https:', 'blob:', ...supabaseConnectSources().filter((s) => s.startsWith('http:'))].join(' '),
               "font-src 'self' data:",
               ['connect-src', "'self'", ...supabaseConnectSources()].join(' '),
+              // certificate previews: a PDF just picked by the student (blob:) or a signed storage URL
+              ['frame-src', "'self'", 'blob:', ...supabaseConnectSources().filter((s) => s.startsWith('http'))].join(' '),
               "media-src 'self' blob:",
               "object-src 'none'",
               "base-uri 'self'",

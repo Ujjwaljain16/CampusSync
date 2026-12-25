@@ -216,32 +216,6 @@ export async function getOrganizationContext(
 }
 
 /**
- * Get organization ID from request headers or body
- * Checks X-Organization-ID header first, then falls back to body
- *
- * @param request - NextRequest object
- * @returns Organization ID if found, undefined otherwise
- */
-export async function getRequestedOrgId(request: Request): Promise<string | undefined> {
-  // Check header first
-  const headerOrgId = request.headers.get('X-Organization-ID');
-  if (headerOrgId) return headerOrgId;
-
-  // Try to read from body (only for POST/PATCH/PUT)
-  if (['POST', 'PATCH', 'PUT'].includes(request.method)) {
-    try {
-      const body = await request.clone().json();
-      return body.organization_id;
-    } catch {
-      // Body parsing failed or no organization_id
-      return undefined;
-    }
-  }
-
-  return undefined;
-}
-
-/**
  * Organizations the user can act in (approved rows only).
  * Super admins can access every active organization.
  *

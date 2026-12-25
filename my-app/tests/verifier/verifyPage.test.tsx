@@ -3,7 +3,7 @@
  * UI wiring of the public /verify page. The cryptography is covered by verify.test.ts and
  * interop.test.ts; here the verifier module is replaced so only the page behaviour is under test.
  */
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent, waitFor, cleanup } from '@testing-library/react';
 
 const h = vi.hoisted(() => ({ verify: null as any }));
@@ -41,7 +41,7 @@ const type = (label: RegExp, value: string) => fireEvent.change(screen.getByLabe
 describe('/verify page', () => {
   it('has labelled inputs and an aria-live result region', () => {
     render(<VerifyPage />);
-    for (const l of [/Credential \(compact JWS/, /Or choose a credential file/, /Expected issuer/, /Issuer keys URL/, /Or paste a JWKS/]) {
+    for (const l of [/Credential \(compact JWS/, /Credential file/, /Expected issuer/, /Issuer keys URL/, /Or paste a JWKS/]) {
       expect(screen.getByLabelText(l)).toBeTruthy();
     }
     expect(screen.getByRole('button', { name: 'Verify credential' })).toBeTruthy();
@@ -101,9 +101,58 @@ describe('/verify page', () => {
 
   it('rejects oversized credential files', async () => {
     render(<VerifyPage />);
-    const input = screen.getByLabelText(/Or choose a credential file/) as HTMLInputElement;
+    const input = screen.getByLabelText(/Credential file/) as HTMLInputElement;
     const big = new File(['x'.repeat(100_001)], 'big.json', { type: 'application/json' });
     fireEvent.change(input, { target: { files: [big] } });
     expect((await screen.findByRole('alert')).textContent).toMatch(/too large/);
+  });
+
+  describe('revocation when the credential has no status entry of its own', () => {
+    const answer = (data: unknown, ok = true) => {
+      const spy = vi.fn(async () => ({ ok, json: async () => ({ data }) }));
+      vi.stubGlobal('fetch', spy);
+      return spy;
+    };
+    const run = () => {
+      h.verify = vi.fn(async () => ({ ...validResult, revoked: null }));
+      render(<VerifyPage />);
+      type(/Credential \(compact JWS/, 'a.b.c');
+      fireEvent.click(screen.getByRole('button', { name: 'Verify credential' }));
+    };
+    afterEach(() => vi.unstubAllGlobals());
+
+    it('is valid only after the issuing site says it is not revoked, and sends just the id', async () => {
+      const spy = answer({ valid: true, revoked: false, issuer: validResult.issuer });
+      run();
+      expect(await screen.findByText('Valid credential')).toBeTruthy();
+      expect(spy.mock.calls.map((c: unknown[]) => c[0])).toEqual(['/api/vcs/verify?vcId=urn%3Auuid%3Aabc']);
+    });
+
+    it('reports a revoked credential as not valid', async () => {
+      answer({ valid: false, revoked: true, reason: 'revoked', issuer: validResult.issuer });
+      run();
+      expect(await screen.findByText('Not valid')).toBeTruthy();
+      expect(screen.queryByText('Valid credential')).toBeNull();
+    });
+
+    it.each([
+      ['the site cannot be reached', null, false],
+      ['the site does not know the id', { valid: false, revoked: false, reason: 'unknown_credential' }, true],
+      ['the id belongs to another issuer', { valid: true, revoked: false, issuer: 'did:web:other.test' }, true],
+    ])('never claims it is fine when %s', async (_name, data, ok) => {
+      answer(data, ok);
+      run();
+      expect(await screen.findByText(/revocation not checked/)).toBeTruthy();
+      expect(screen.queryByText('Valid credential')).toBeNull();
+    });
+  });
+
+  it('opens a shared link by id', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, json: async () => ({ data: { valid: true, revoked: false, credentialSubject: { title: 'Intro to Testing' } } }) })));
+    window.history.replaceState(null, '', '/verify?id=urn:uuid:abc');
+    render(<VerifyPage />);
+    expect(await screen.findByText('Intro to Testing')).toBeTruthy();
+    window.history.replaceState(null, '', '/verify');
+    vi.unstubAllGlobals();
   });
 });

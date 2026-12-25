@@ -48,8 +48,9 @@ directives, or a directive after line 5 makes the runner (and CI) fail, so a typ
 | `skip` | never executed or recorded | notes, superseded files, optional modules that are off, files on hold, read-only checks |
 
 Currently: 21 files are `baseline`, 10 are `skip` (including `20261014_privacy_profiles_rls`, on hold: remove its `skip`
-line when it is time to apply it, and decide its phase then), `20261016_02_rate_limits` is `pre`, and
-`20261016_01_private_certificates_bucket` is `phase=post`. The test `tests/ops/migrate.test.ts` pins this classification.
+line when it is time to apply it, and decide its phase then), `20261016_02_rate_limits` and
+`20261225_02_auth_user_lookup` are `pre`, and `20261016_01_private_certificates_bucket` and
+`20261225_01_client_write_grants` are `phase=post`. The test `tests/ops/migrate.test.ts` pins this classification.
 
 ## Writing a migration (conventions)
 
@@ -85,8 +86,8 @@ line when it is time to apply it, and decide its phase then), `20261016_02_rate_
    tables and run DDL (the default `postgres` user is).
 3. **Initialise once.** Actions, "Apply database migrations", Run workflow, mode `init`. This creates the ledger table and
    records the baseline files as applied without running them. Safe to run again.
-4. **Check.** Run it again with mode `plan` (phase `all`). It must list exactly the two `20261016_` files: `pre`
-   `20261016_02_rate_limits` and `post` `20261016_01_private_certificates_bucket`. If it lists anything else, stop and
+4. **Check.** Run it again with mode `plan` (phase `all`). It must list exactly the files that are neither
+   `baseline` nor `skip` (named above). If it lists anything else, stop and
    read the Troubleshooting section.
 5. Optional: protect `main` so that the check "Migration runner (real Postgres)" is required before merging.
 
@@ -100,6 +101,11 @@ mode `apply` (phase `pre`; `post` follows by itself after the next production de
   the `pre` job when the migration runner itself is merged to `main` (the push touches `supabase/migrate`), or on demand
   with mode `apply`, phase `pre`. The code works with or without it (it fails open), see
   [RATE-LIMITING.md](./RATE-LIMITING.md).
+- `20261225_02_auth_user_lookup.sql` (phase `pre`): additive (a function that finds an auth user id by email, service role
+  only). The code scans the user list while it is missing.
+- `20261225_01_client_write_grants.sql` (phase `post`): certificates, credentials and certificate files are written by the
+  server only, and an active credential needs a verified certificate. It needs the version of `certificates/create` and
+  `certificates/ocr-gemini` that writes with the service role to be deployed first, which the `post` phase ensures.
 - `20261016_01_private_certificates_bucket.sql` (phase `post`): makes the `certificates` bucket private. It is applied by
   the `post` job after a production deployment succeeds **and** the deployed commit changed migration files. The commit
   that adds this runner changes migration files (the directive lines), so the next successful production deployment of that

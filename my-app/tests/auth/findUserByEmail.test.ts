@@ -12,7 +12,9 @@ function makeClient(pages: U[][], opts: { errorOnPage?: number } = {}) {
     if (opts.errorOnPage === page) return { data: { users: [] }, error: new Error('boom') };
     return { data: { users: pages[page - 1] ?? [] }, error: null };
   });
-  return { client: { auth: { admin: { listUsers } } } as never, listUsers };
+  // the lookup function is not installed, so the user list is scanned
+  const rpc = vi.fn(async () => ({ data: null, error: { code: 'PGRST202', message: 'not found' } }));
+  return { client: { rpc, auth: { admin: { listUsers } } } as never, listUsers };
 }
 
 const fullPage = (prefix: string): U[] =>
@@ -57,5 +59,28 @@ describe('findAuthUserByEmail', () => {
   it('propagates API errors so callers do not treat them as "not found"', async () => {
     const { client } = makeClient([fullPage('a')], { errorOnPage: 1 });
     await expect(findAuthUserByEmail(client, 'x@y.test')).rejects.toThrow('boom');
+  });
+
+  describe('with the lookup function installed', () => {
+    const withLookup = (result: { data: unknown; error: unknown }) => {
+      const listUsers = vi.fn();
+      const getUserById = vi.fn(async (id: string) => ({ data: { user: { id, email: 'a@b.test' } }, error: null }));
+      const rpc = vi.fn(async () => result);
+      return { client: { rpc, auth: { admin: { listUsers, getUserById } } } as never, rpc, listUsers, getUserById };
+    };
+
+    it('loads the user by the id it returns and never lists users', async () => {
+      const c = withLookup({ data: 'u-1', error: null });
+      expect((await findAuthUserByEmail(c.client, ' A@B.test '))?.id).toBe('u-1');
+      expect(c.rpc).toHaveBeenCalledWith('auth_user_id_by_email', { p_email: 'a@b.test' });
+      expect(c.listUsers).not.toHaveBeenCalled();
+    });
+
+    it('returns null for an unknown address and throws on a database error', async () => {
+      const c = withLookup({ data: null, error: null });
+      expect(await findAuthUserByEmail(c.client, 'x@b.test')).toBeNull();
+      expect(c.getUserById).not.toHaveBeenCalled();
+      await expect(findAuthUserByEmail(withLookup({ data: null, error: { code: '57014' } }).client, 'x@b.test')).rejects.toMatchObject({ code: '57014' });
+    });
   });
 });

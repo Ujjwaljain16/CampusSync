@@ -71,6 +71,8 @@ export async function getServerUserWithRole(): Promise<{
   role: string;
   approvalStatus?: string;
   organizationId?: string;
+  /** Organization of an approved student row, also when a higher role elsewhere is reported above. */
+  studentOrganizationId?: string;
 } | null> {
   const supabase = await createSupabaseServerClient()
   
@@ -90,13 +92,8 @@ export async function getServerUserWithRole(): Promise<{
     .order('created_at', { ascending: true })
 
   if (roleError) {
-    console.error('[getServerUserWithRole] Error fetching roles:', roleError)
-    return {
-      user,
-      role: 'student',
-      approvalStatus: undefined,
-      organizationId: undefined
-    }
+    // Without the rows nobody can be authorized, not even as the default student
+    throw new Error(`Failed to load user roles: ${roleError.message}`)
   }
   
   // If no roles, return student as default
@@ -124,7 +121,8 @@ export async function getServerUserWithRole(): Promise<{
     role: highestRole.role || 'student',
     // A NULL status on an admin-class role is treated as not approved
     approvalStatus: highestRole.approval_status ?? (isApprovedRow(highestRole) ? undefined : 'pending'),
-    organizationId: highestRole.organization_id ?? undefined
+    organizationId: highestRole.organization_id ?? undefined,
+    studentOrganizationId: approvedRoles.find((r) => r.role === 'student' && r.organization_id)?.organization_id ?? undefined
   }
 }
 

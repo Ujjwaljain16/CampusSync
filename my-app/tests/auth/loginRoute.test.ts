@@ -17,6 +17,7 @@ import {
   type Handler,
 } from '../helpers/gotrueStub';
 import { __resetRateLimitStore } from '@/lib/rateLimit';
+import { __resetGlobalRateLimiter } from '@/lib/rateLimitGlobal';
 
 vi.mock('next/headers', () => ({ cookies: async () => cookieJar.store }));
 
@@ -49,6 +50,7 @@ beforeEach(() => {
   setEnv();
   cookieJar.reset();
   __resetRateLimitStore();
+  __resetGlobalRateLimiter();
   nextIp = 0;
 });
 
@@ -226,27 +228,73 @@ describe('POST /api/auth/login: failures', () => {
 });
 
 describe('POST /api/auth/login: rate limiting', () => {
-  it('limits attempts per account (11th within the window is 429 with Retry-After), even from different addresses', async () => {
-    stub({ token: () => json({ error_code: 'invalid_credentials', msg: 'x' }, 400) });
-    for (let i = 0; i < 10; i++) {
-      const res = await POST(loginReq({ email: 'victim@campus.test', password: 'guess' }));
-      expect(res.status).toBe(401);
-    }
-    const limited = await POST(loginReq({ email: 'Victim@Campus.test', password: 'guess' }));
+  const invalid: Handler = () => json({ error_code: 'invalid_credentials', msg: 'x' }, 400);
+  const guess = (email: string, ip?: string) => POST(loginReq({ email, password: 'guess' }, ip));
+
+  it('limits one client on one account (11th attempt is 429 with Retry-After)', async () => {
+    stub({ token: invalid });
+    for (let i = 0; i < 10; i++) expect((await guess('victim@campus.test', '203.0.113.9')).status).toBe(401);
+    const limited = await guess(' Victim@Campus.test', '203.0.113.9');
     expect(limited.status).toBe(429);
     expect(Number(limited.headers.get('retry-after'))).toBeGreaterThan(0);
   });
 
-  it('limits attempts per client address across accounts, before reading the body', async () => {
-    stub({ token: () => json({ error_code: 'invalid_credentials', msg: 'x' }, 400) });
-    for (let i = 0; i < 30; i++) {
-      const res = await POST(loginReq({ email: `user${i}@campus.test`, password: 'guess' }, '203.0.113.9'));
-      expect(res.status).toBe(401);
-    }
-    const before = calls.length;
-    const limited = await POST(loginReq({ email: 'another@campus.test', password: 'guess' }, '203.0.113.9'));
+  it('one client hammering an account does not keep its owner out', async () => {
+    stub({ token: invalid });
+    for (let i = 0; i < 100; i++) await guess('victim@campus.test', '203.0.113.9');
+    stub();
+    expect((await POST(loginReq({ email: 'victim@campus.test', password: 'pw' }, '198.51.100.7'))).status).toBe(200);
+  });
+
+  it('limits guesses at one account from many addresses, for at most five minutes', async () => {
+    stub({ token: invalid });
+    for (let i = 0; i < 30; i++) expect((await guess('victim@campus.test')).status).toBe(401);
+    const limited = await guess('victim@campus.test');
     expect(limited.status).toBe(429);
+    expect(Number(limited.headers.get('retry-after'))).toBeLessThanOrEqual(300);
+  });
+
+  it('lets a full lecture hall behind one address sign in, then stops the 201st attempt before it reaches the auth server', async () => {
+    stub({ token: invalid });
+    for (let i = 0; i < 200; i++) expect((await guess(`user${i}@campus.test`, '203.0.113.9')).status).toBe(401);
+    const before = calls.length;
+    expect((await guess('another@campus.test', '203.0.113.9')).status).toBe(429);
     expect(calls.length).toBe(before);
+  });
+
+  it('answers a limited attempt the same way whether or not the account exists', async () => {
+    // the auth server knows one of the two, but the limiter answers before it is asked
+    installFetchStub({
+      'POST /auth/v1/token': (c) => ((c.body as { email?: string }).email === 'exists@campus.test' ? okToken(c) : invalid(c)),
+      'GET /rest/v1/user_roles': rolesHandler([]),
+    });
+    const answers = [];
+    for (const [email, ip] of [['exists@campus.test', '203.0.113.1'], ['nobody@campus.test', '203.0.113.2']]) {
+      for (let i = 0; i < 10; i++) await guess(email, ip);
+      const res = await guess(email, ip);
+      answers.push([res.status, await res.text()]);
+    }
+    expect(answers[0][0]).toBe(429);
+    expect(answers[1]).toEqual(answers[0]);
+  });
+
+  it('counts attempts in the shared limiter, and refuses when it says no even if this instance has seen nothing', async () => {
+    vi.stubEnv('SUPABASE_SERVICE_ROLE_KEY', 'service-key');
+    const keys: string[] = [];
+    installFetchStub({
+      'POST /auth/v1/token': okToken,
+      'GET /rest/v1/user_roles': rolesHandler([]),
+      'POST /rest/v1/rpc/rate_limit_hit': (c) => {
+        const key = (c.body as { p_key: string }).p_key;
+        keys.push(key);
+        return json([{ allowed: !key.startsWith('login-email:'), remaining: 0, reset_at: new Date(Date.now() + 60_000).toISOString() }]);
+      },
+    });
+    const res = await guess('victim@campus.test');
+    expect(res.status).toBe(429);
+    expect(keys.map((k) => k.split(':')[0])).toEqual(['login', 'login-client-email', 'login-email']);
+    expect(keys.join()).not.toContain('victim');
+    expect(calls.some((c) => c.path === '/auth/v1/token')).toBe(false);
   });
 
   it('another client address and account are unaffected', async () => {

@@ -45,8 +45,6 @@ Key points:
   `'unsafe-inline'` scripts, see below). There is no server-side session store beyond Supabase Auth.
 - Email + password login goes through `POST /api/auth/login`. A wrong email, a wrong password and an unknown account
   give the same 401 message. The route is rate limited per client address and per account with the in-memory limiter.
-  `POST /api/auth/complete-login` (the former token hand-over from the browser login) is no longer called by the app; it
-  is kept for external callers and is globally rate limited.
 - Logout is `POST /api/auth/signout`. Password reset also runs on the server, see [Password-reset.md](./Password-reset.md).
 - Sessions created before this change were written by the old browser client without HttpOnly; the middleware rewrites
   them HttpOnly on the next refresh (see "Existing sessions" in SESSION-COOKIES.md).
@@ -82,7 +80,7 @@ files use each helper is listed in [ARCHITECTURE.md](./ARCHITECTURE.md#guards-in
 
 ## Service-role usage
 
-44 route files call `createSupabaseAdminClient()` (the service-role client, which bypasses RLS), a few more build one
+39 route files call `createSupabaseAdminClient()` (the service-role client, which bypasses RLS), a few more build one
 directly, and shared helpers (`writeAudit`, `recruiterRoute`, the global rate limiter, the signed-URL helper) use it
 too. In those routes the explicit checks in the route are the only access control. Credential rows and audit rows are
 written only this way, after the route's own authorization. Review any new use carefully, and never import the admin
@@ -112,7 +110,7 @@ baseline dump of the original schema; only the policies they create or rewrite a
 
 - Rate limiting has two layers ([RATE-LIMITING.md](./RATE-LIMITING.md)). The in-memory limiter in `src/lib/rateLimit.ts`
   (per instance, best effort on serverless) covers many endpoints, including login and the password-reset routes. A
-  Postgres-backed global limiter (`src/lib/rateLimitGlobal.ts`, `rate_limit_hit`) is added on login completion, signup,
+  Postgres-backed global limiter (`src/lib/rateLimitGlobal.ts`, `rate_limit_hit`) is added on login, signup,
   the email checks, OCR, public verification, the public portfolio and the SD routes. It needs migration
   `20261016_02_rate_limits.sql` (an owner step; without it the global part fails open to the in-memory limiter).
 - Unexpected server errors can raise a throttled, redacted webhook alert when `ALERT_WEBHOOK_URL` is set

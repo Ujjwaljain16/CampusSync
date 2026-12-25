@@ -65,7 +65,6 @@ describe('no browser Supabase client anywhere in the auth UI', () => {
   it.each([
     'src/app/login/page.tsx',
     'src/app/reset-password/page.tsx',
-    'src/app/test-email/page.tsx',
     'src/components/LogoutButton.tsx',
   ])('%s', (file) => {
     const src = readFileSync(resolve(process.cwd(), file), 'utf8');
@@ -205,7 +204,7 @@ describe('reset password page', () => {
     typePasswords('a-new-password', 'a-new-password');
     await act(async () => { await vi.advanceTimersByTimeAsync(0); });
     expect(bodyOf('/api/auth/password-reset/update')).toEqual({ password: 'a-new-password' });
-    expect(screen.getByText('Password reset successful!')).toBeTruthy();
+    expect(screen.getByText(/^Password reset\. /)).toBeTruthy();
     await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
     expect(push).toHaveBeenCalledWith(expect.stringMatching(/^\/login\?message=/));
   });

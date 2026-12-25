@@ -3,6 +3,7 @@ import { createSupabaseAdminClient, createSupabaseServerClient } from '@/lib/sup
 import { enforceRateLimit } from '@/lib/rateLimit';
 import { enforceGlobalRateLimit } from '@/lib/rateLimitGlobal';
 import { extractDomain, domainMatchesAllowedList } from '@/lib/emailValidation';
+import { parseGpa, parseGraduationYear } from '@/lib/profileFields';
 import { findAuthUserByEmail } from '@/lib/auth/findUserByEmail';
 
 /**
@@ -60,6 +61,12 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    const { value: graduationYear, error: yearError } = parseGraduationYear(graduation_year);
+    const { value: gpaValue, error: gpaError } = parseGpa(gpa);
+    if (yearError || gpaError) {
+      return NextResponse.json({ error: yearError ?? gpaError }, { status: 400 });
+    }
+
     const adminClient = await createSupabaseAdminClient();
 
     // Verify organization exists and is active
@@ -112,10 +119,11 @@ export async function POST(request: NextRequest) {
       const isEmailConfirmed = existingUser.email_confirmed_at != null;
       
       // Check ALL roles for this user
-      const { data: existingRoles } = await adminClient
+      const { data: existingRoles, error: rolesError } = await adminClient
         .from('user_roles')
         .select('id, role, organization_id, approval_status')
         .eq('user_id', userId);
+      if (rolesError) throw rolesError;
 
       // Check if user already has the correct role for this org
       const roleForThisOrg = existingRoles?.find(r => 
@@ -230,12 +238,21 @@ export async function POST(request: NextRequest) {
     }
 
     // Check if a user_roles entry already exists for this org (e.g. created by a trigger)
-    const { data: existingRole } = await adminClient
+    const { data: existingRole, error: existingRoleError } = await adminClient
       .from('user_roles')
       .select('id, role')
       .eq('user_id', userId)
       .eq('organization_id', organization_id)
       .maybeSingle();
+
+    const rollback = async () => {
+      if (isNewUser) await adminClient.auth.admin.deleteUser(userId);
+      return NextResponse.json({ error: 'Failed to set up the account' }, { status: 500 });
+    };
+    if (existingRoleError) {
+      console.error('[SIGNUP] Role lookup failed:', existingRoleError.code, existingRoleError.message);
+      return rollback();
+    }
 
     const approvalStatus = role === 'faculty' ? 'pending' : 'approved'; // Faculty needs approval
 
@@ -261,6 +278,7 @@ export async function POST(request: NextRequest) {
 
         if (updateError) {
           console.error('[SIGNUP] Failed to update role:', updateError.message);
+          return rollback();
         }
       }
     } else {
@@ -284,14 +302,7 @@ export async function POST(request: NextRequest) {
             { status: 409 }
           );
         }
-        if (isNewUser) {
-          // Rollback: delete the auth user we just created
-          await adminClient.auth.admin.deleteUser(userId);
-        }
-        return NextResponse.json(
-          { error: 'Failed to assign role' },
-          { status: 500 }
-        );
+        return rollback();
       }
     }
 
@@ -304,18 +315,20 @@ export async function POST(request: NextRequest) {
         full_name,
         // No role here: profiles has no role column; authorization comes from user_roles only.
         organization_id,
-        university: university || null,
-        major: major || null,
-        graduation_year: graduation_year || null,
-        location: location || null,
-        gpa: gpa || null
+        // undefined leaves the column of an existing profile as it is
+        university: university || undefined,
+        major: major || undefined,
+        graduation_year: graduationYear,
+        location: location || undefined,
+        gpa: gpaValue
       }, {
         onConflict: 'id'
       });
 
     if (profileError) {
-      // Don't rollback - profile creation is not critical, can be completed later
       console.error('[SIGNUP] Profile upsert failed for user', userId, profileError.message);
+      if (isNewUser) return rollback();
+      // An existing user keeps the role and is asked for missing details during onboarding
     }
 
     // Determine if user is OAuth (existing user) or email/password (new user)

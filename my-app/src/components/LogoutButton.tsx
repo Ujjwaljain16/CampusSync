@@ -6,10 +6,9 @@ import { emitAuthEvent } from '@/lib/authEvents';
 
 interface LogoutButtonProps {
   className?: string;
-  variant?: 'default' | 'minimal' | 'danger';
 }
 
-export default function LogoutButton({ className = '', variant = 'default' }: LogoutButtonProps) {
+export default function LogoutButton({ className = '' }: LogoutButtonProps) {
   const [loggingOut, setLoggingOut] = useState(false);
 
   const handleLogout = async () => {
@@ -50,23 +49,15 @@ export default function LogoutButton({ className = '', variant = 'default' }: Lo
     }
   };
 
-  const baseClasses = "flex items-center gap-2 transition-all duration-200 disabled:opacity-50 disabled:cursor-not-allowed";
-  
-  const variantClasses = {
-    default: "px-4 py-2 bg-red-600 hover:bg-red-700 text-white rounded-lg font-medium",
-    minimal: "px-3 py-1.5 bg-white/10 hover:bg-white/20 text-white rounded-lg text-sm",
-    danger: "px-4 py-2 bg-red-500/20 hover:bg-red-500/30 text-red-300 border border-red-500/30 rounded-lg font-medium"
-  };
-
   return (
     <button
       onClick={handleLogout}
       disabled={loggingOut}
-      className={`${baseClasses} ${variantClasses[variant]} ${className}`}
+      className={`flex min-h-11 items-center gap-2 rounded px-3 py-2 font-semibold text-ink-soft hover:text-ink disabled:cursor-not-allowed disabled:opacity-50 ${className}`}
       title="Sign out of your account"
     >
       <LogOut className={`w-4 h-4 ${loggingOut ? 'animate-pulse' : ''}`} />
-      {loggingOut ? 'Signing out...' : 'Sign Out'}
+      {loggingOut ? 'Signing out...' : 'Sign out'}
     </button>
   );
 }

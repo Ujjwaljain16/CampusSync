@@ -58,7 +58,7 @@ export const POST = withSession<{ id: string }>(async (_req, { user, params }) =
 				requestedRole: reqRow.requested_role,
 				reason: 'Your role request did not meet our verification criteria.',
 				adminNotes: 'Please contact support if you have questions about this decision.',
-				supportUrl: `${getBaseUrl()}/support`,
+				supportUrl: getBaseUrl(),
 			});
 		}
 	} catch (emailError) {

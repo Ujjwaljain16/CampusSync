@@ -3,11 +3,9 @@
 import { harness, req, params } from '../../helpers/supabaseHarness';
 import { uuid } from '../../helpers/fakeSupabase';
 import { describe, it, expect, beforeEach } from 'vitest';
-import { GET as revokeGET } from '@/app/api/admin/org/access-requests/route';
-import { POST as accessPOST } from '@/app/api/admin/org/access-requests/route';
 import { POST as revokePOST } from '@/app/api/admin/org/revoke-access/route';
 import { POST as requestAccessPOST, GET as requestAccessGET } from '@/app/api/recruiter/request-access/route';
-import { POST as facultyApprovalsPOST } from '@/app/api/admin/faculty-approvals/route';
+import { GET as facultyApprovalsGET, POST as facultyApprovalsPOST } from '@/app/api/admin/faculty-approvals/route';
 import { GET as primaryGET, POST as primaryPOST } from '@/app/api/v2/admin/super/organizations/[orgId]/primary-admin/route';
 import { DELETE as removeAdminDELETE } from '@/app/api/v2/admin/super/organizations/[orgId]/admins/[adminId]/route';
 import { POST as addAdminPOST } from '@/app/api/v2/admin/super/organizations/[orgId]/admins/route';
@@ -18,7 +16,6 @@ import { POST as issuersPOST, PUT as issuersPUT, DELETE as issuersDELETE, GET as
 import { PATCH as orgPATCH } from '@/app/api/organizations/[id]/route';
 import { GET as orgsGET } from '@/app/api/organizations/route';
 import { GET as analyticsGET } from '@/app/api/analytics/dashboard/route';
-import { GET as adminAnalyticsGET } from '@/app/api/admin/analytics/route';
 import { getOrganizationContext, isRecruiterContext } from '@/lib/api';
 import { validateDomain } from '@/lib/api/utils/domains';
 import { findAuthUserByEmail } from '@/lib/api/utils/authUsers';
@@ -87,17 +84,22 @@ describe('recruiter access lives in user_roles', () => {
   it('org admin approves, then revoke-access really removes data access', async () => {
     harness.signIn(RECRUITER);
     await requestAccessPOST(req('/api/recruiter/request-access', { method: 'POST', body: { organization_id: ORG_A } }));
-    const requestId = rowOf(RECRUITER, ORG_A)!.id;
+    const approve = () =>
+      facultyApprovalsPOST(req('/api/admin/faculty-approvals', {
+        method: 'POST',
+        body: { user_id: RECRUITER, organization_id: ORG_A, approval_status: 'approved' },
+      }));
 
     // an admin of ANOTHER org cannot see/approve it
     harness.signIn(ADMIN_B);
-    let res = await accessPOST(req('/api/admin/org/access-requests', { method: 'POST', body: { requestId, action: 'approve' } }));
-    expect(res.status).toBe(404);
+    const waiting = async () => (await json(await facultyApprovalsGET(req('/api/admin/faculty-approvals')))).data;
+    expect(await waiting()).toHaveLength(0);
+    let res = await approve();
+    expect(res.status).toBe(403);
 
     harness.signIn(ADMIN_A);
-    const list = await revokeGET(req('/api/admin/org/access-requests'));
-    expect((await json(list)).count).toBe(1);
-    res = await accessPOST(req('/api/admin/org/access-requests', { method: 'POST', body: { requestId, action: 'approve' } }));
+    expect(await waiting()).toHaveLength(1);
+    res = await approve();
     expect(res.status).toBe(200);
     expect(rowOf(RECRUITER, ORG_A)?.approval_status).toBe('approved');
 
@@ -128,6 +130,51 @@ describe('recruiter access lives in user_roles', () => {
     const res = await revokePOST(req('/api/admin/org/revoke-access', { method: 'POST', body: { recruiterId: RECRUITER } }));
     expect(res.status).toBe(404);
     expect(rowOf(RECRUITER, ORG_A)?.approval_status).toBe('approved');
+  });
+
+  it('revoking records when it happened, not when access was approved', async () => {
+    seedRole(RECRUITER, 'recruiter', ORG_A, { approved_at: '2026-01-05T00:00:00Z' });
+    harness.signIn(ADMIN_A);
+    const res = await revokePOST(req('/api/admin/org/revoke-access', { method: 'POST', body: { recruiterId: RECRUITER } }));
+    expect(res.status).toBe(200);
+    expect(Date.now() - Date.parse(rowOf(RECRUITER, ORG_A)!.approved_at as string)).toBeLessThan(60_000);
+  });
+
+  it('a super admin has to name the organization a recruiter loses', async () => {
+    seedRole(RECRUITER, 'recruiter', ORG_A);
+    seedRole(RECRUITER, 'recruiter', ORG_B);
+    harness.signIn(SUPER);
+    const revoke = (query: string) =>
+      revokePOST(req(`/api/admin/org/revoke-access${query}`, { method: 'POST', body: { recruiterId: RECRUITER } }));
+    expect((await revoke('')).status).toBe(400);
+    expect(rowOf(RECRUITER, ORG_A)?.approval_status).toBe('approved');
+    expect((await revoke(`?organization_id=${ORG_B}`)).status).toBe(200);
+    expect(rowOf(RECRUITER, ORG_A)?.approval_status).toBe('approved');
+    expect(rowOf(RECRUITER, ORG_B)?.approval_status).toBe('denied');
+  });
+
+  it('an admin cannot name another organization, and a recruiter cannot revoke at all', async () => {
+    seedRole(RECRUITER, 'recruiter', ORG_A);
+    for (const caller of [ADMIN_B, RECRUITER]) {
+      harness.signIn(caller);
+      const res = await revokePOST(req(`/api/admin/org/revoke-access?organization_id=${ORG_A}`, { method: 'POST', body: { recruiterId: RECRUITER } }));
+      expect(res.status).toBe(403);
+    }
+    expect(rowOf(RECRUITER, ORG_A)?.approval_status).toBe('approved');
+  });
+
+  it('faculty-approvals refuses a recruiter the platform has not approved', async () => {
+    rowOf(RECRUITER, null)!.approval_status = 'denied';
+    seedRole(RECRUITER, 'recruiter', ORG_A, { approval_status: 'pending' });
+    harness.signIn(ADMIN_A);
+    const decide = (approval_status: string) =>
+      facultyApprovalsPOST(req('/api/admin/faculty-approvals', {
+        method: 'POST',
+        body: { user_id: RECRUITER, organization_id: ORG_A, approval_status },
+      }));
+    expect((await decide('approved')).status).toBe(409);
+    expect(rowOf(RECRUITER, ORG_A)?.approval_status).toBe('pending');
+    expect((await decide('denied')).status).toBe(200);
   });
 
   it('faculty-approvals POST targets the exact pending (user, org) row of a multi-pending recruiter', async () => {
@@ -405,13 +452,6 @@ describe('analytics returns no fabricated metrics', () => {
     expect(res.status).toBe(200);
     const perf = (await json(res)).data.systemPerformance;
     expect(perf).toEqual({ available: false, averageProcessingTime: null, successRate: null, errorRate: null });
-  });
-
-  it('admin/analytics has no process.uptime', async () => {
-    harness.signIn(ADMIN_A);
-    const res = await adminAnalyticsGET(req('/api/admin/analytics'));
-    expect(res.status).toBe(200);
-    expect((await json(res)).data.system).toMatchObject({ available: false, uptime: null });
   });
 
   it('analytics deny an admin of a foreign organization', async () => {

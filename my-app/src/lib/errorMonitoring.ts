@@ -158,8 +158,19 @@ class ErrorMonitoring {
    * Send error to external monitoring service
    */
   private async sendToExternalService(errorLog: ErrorLog): Promise<void> {
-    // Critical errors raise a throttled, redacted webhook alert (server side only; a no-op in
-    // the browser and when ALERT_WEBHOOK_URL is unset). Stacks and context are not sent.
+    if (typeof window !== 'undefined') {
+      // pathname only: a query string can carry an email address or a token
+      const body = JSON.stringify({
+        message: errorLog.message.slice(0, 300),
+        path: window.location.pathname.slice(0, 200),
+        stack: errorLog.stack?.slice(0, 1500),
+      });
+      await fetch('/api/client-error', { method: 'POST', body, keepalive: true }).catch(() => undefined);
+      return;
+    }
+
+    // On the server a critical error raises a throttled, redacted webhook alert (a no-op when
+    // ALERT_WEBHOOK_URL is unset). Stacks and context are not sent.
     const error = new Error(errorLog.message);
     error.name = 'CriticalError';
     error.stack = errorLog.stack; // fingerprint on the original frame, not on this helper

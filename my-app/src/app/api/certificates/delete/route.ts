@@ -11,7 +11,8 @@ import {
   revokeAllCredentialsForCertificate,
   writeAudit,
 } from '@/lib/services/certificateService';
-import { CERTIFICATES_BUCKET, parseCertificateFileUrl } from '@/lib/services/storageUrl';
+import { resolveCertificateObjectPath } from '@/lib/services/certificateFile';
+import { CERTIFICATES_BUCKET } from '@/lib/services/storageUrl';
 
 interface DeleteCertificateBody {
   certificateId: string;
@@ -26,37 +27,17 @@ interface Row {
   storage_path?: string | null;
 }
 
-/**
- * Remove the stored object after the DB row is gone. Failures are logged only.
- * Prefers `storage_path`; rows from before it existed fall back to parsing `file_url`.
- * Either way the object must live in the owner's own folder.
- */
-async function removeStoredFile(
-  supabase: SupabaseClient,
-  row: { storage_path?: string | null; file_url: string | null },
-  ownerId: string
-) {
+/** Remove the stored object after the DB row is gone. Failures are logged only. */
+async function removeStoredFile(supabase: SupabaseClient, row: Row) {
   try {
-    let target: { bucket: string; path: string } | null = null;
-    const storagePath = row.storage_path;
-    if (typeof storagePath === 'string' && storagePath.length > 0) {
-      // <ownerId>/<file>, same shape rules as the URL form (no traversal, no extra segments)
-      const m = /^([A-Za-z0-9-]+)\/([A-Za-z0-9._-]+)$/.exec(storagePath);
-      if (m && m[1] === ownerId && m[2] !== '.' && m[2] !== '..') {
-        target = { bucket: CERTIFICATES_BUCKET, path: storagePath };
-      }
-    }
-    if (!target && row.file_url) {
-      const parsed = parseCertificateFileUrl(row.file_url, { expectedUserId: ownerId });
-      if (parsed) target = { bucket: parsed.bucket, path: parsed.path };
-    }
-    if (!target) {
+    const path = resolveCertificateObjectPath(row);
+    if (!path) {
       if (row.storage_path || row.file_url) {
         logger.warn('[Delete] stored file is not in the owner folder / not recognised; skipping file removal');
       }
       return;
     }
-    const { error } = await supabase.storage.from(target.bucket).remove([target.path]);
+    const { error } = await supabase.storage.from(CERTIFICATES_BUCKET).remove([path]);
     if (error) logger.error('[Delete] Error deleting file from storage', error);
   } catch (storageError) {
     logger.error('[Delete] Error deleting file from storage', storageError);
@@ -125,7 +106,7 @@ export const DELETE = withRole(['student', 'admin', 'org_admin', 'super_admin'],
   }
 
   // 3) Storage object last: a failure here leaves an orphan file, never a dangling row.
-  await removeStoredFile(admin, row, row.student_id);
+  await removeStoredFile(admin, row);
 
   await writeAudit(admin, {
     actorId: user.id,

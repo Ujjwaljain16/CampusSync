@@ -44,6 +44,8 @@ export interface StudentSearchResult {
   total: number;
   totalExact: boolean;
   hasMore: boolean;
+  /** The scan stopped at its limit before reaching the last profile, so matches may be missing. */
+  truncated: boolean;
 }
 
 const PROFILE_COLUMNS =
@@ -60,7 +62,7 @@ export async function searchStudents(
   criteria: StudentSearchCriteria,
   page: { offset: number; limit: number }
 ): Promise<StudentSearchResult> {
-  if (orgIds.length === 0) return { students: [], total: 0, totalExact: true, hasMore: false };
+  if (orgIds.length === 0) return { students: [], total: 0, totalExact: true, hasMore: false, truncated: false };
 
   const q = sanitizeFilterTerm(criteria.q ?? '');
   const institutions = (criteria.institutions ?? []).map((i) => sanitizeFilterTerm(i)).filter(Boolean);
@@ -146,12 +148,12 @@ export async function searchStudents(
 
   const students = matched.slice(page.offset, page.offset + page.limit);
   const hasLookAhead = matched.length > page.offset + page.limit;
-  // Scan budget spent before the profile list ended: more results may exist.
-  const scanBudgetSpent = !exhausted && matched.length < wanted;
   return {
     students,
     total: matched.length,
     totalExact: exhausted && !hasLookAhead,
-    hasMore: hasLookAhead || scanBudgetSpent,
+    // A later page rescans the same profiles, so only a row already found makes one worth asking for
+    hasMore: hasLookAhead,
+    truncated: !exhausted && !hasLookAhead,
   };
 }

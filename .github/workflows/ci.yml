@@ -40,6 +40,29 @@ jobs:
       - name: Test
         run: npm test
 
+  browser:
+    name: Browser tests (full credential flow)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: my-app
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: my-app/.nvmrc
+          cache: npm
+          cache-dependency-path: my-app/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      # Runs against the demo backend: no secrets, no real database. Chrome is preinstalled on the runner.
+      - name: Browser tests
+        run: npm run test:e2e
+
   build:
     name: Production build
     runs-on: ubuntu-latest

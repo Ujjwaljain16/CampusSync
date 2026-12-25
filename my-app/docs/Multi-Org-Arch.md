@@ -23,7 +23,7 @@ graph TD
   table is the only source of authorization.
 - A recruiter has one platform-level row (approved by the platform) and needs one approved `user_roles` row per
   organization (`role = 'recruiter'`): they must request access to each organization
-  (`/api/recruiter/request-access`); an org admin approves or revokes (`/api/admin/org/access-requests`,
+  (`/api/recruiter/request-access`); an org admin approves or revokes (`/api/admin/faculty-approvals`,
   `/api/admin/org/revoke-access`; revoking sets the row to `denied`).
 - Tenant-owned data (`certificates`, `audit_logs`, ...) carries `organization_id`.
 - `organization_domains (organization_id, domain, created_by)`: the domains an organization claims, `UNIQUE(domain)`.
@@ -56,7 +56,7 @@ primary admin to be an `org_admin` and refuses to remove the last admin of an or
    is described in [DATABASE-SCHEMA.md](./DATABASE-SCHEMA.md) (section 6); see also
    [Security-Auth-flow.md](./Security-Auth-flow.md).
 
-Because step 1 is global, a route that stops after `withRole` is not tenant-scoped. 44 route files also use the
+Because step 1 is global, a route that stops after `withRole` is not tenant-scoped. 39 route files also use the
 service-role client, where steps 1 to 3 are the only protection.
 
 The same applies to certificate files: `GET /api/certificates/[id]/file` hands out a 300-second signed URL only after
@@ -71,9 +71,9 @@ identity and carry no `organization_id`.
 
 ## Super-admin management
 
-`/api/v2/admin/super/**` (10 route files) creates organizations, manages admins and the primary admin
+`/api/v2/admin/super/**` (8 route files) creates organizations, manages admins and the primary admin
 (`transfer_primary_admin`, `check_and_reserve_slug`, `generate_organization_slug` RPCs) and reports platform stats.
-`/api/v2/user/organization-context` returns the caller's organizations for the client-side
+`GET /api/organizations` returns the caller's organizations for the client-side
 `OrganizationContext`/`OrganizationSwitcher`. The client talks only to these API routes (there is no Supabase client in
 the browser), and the selected organization is sent as the `X-Organization-ID` header and re-verified on the server
 for every request.

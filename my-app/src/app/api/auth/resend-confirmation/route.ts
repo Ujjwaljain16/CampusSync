@@ -4,6 +4,13 @@ import { enforceRateLimit } from '@/lib/rateLimit';
 import { enforceGlobalRateLimit } from '@/lib/rateLimitGlobal';
 import { findAuthUserByEmail } from '@/lib/auth/findUserByEmail';
 
+// The same answer for every address, so this endpoint does not tell who has an account.
+const accepted = () =>
+  NextResponse.json({
+    success: true,
+    message: 'If this address is waiting for confirmation, a new email is on its way. Check your inbox and spam folder.',
+  });
+
 /**
  * POST /api/auth/resend-confirmation
  * 
@@ -49,24 +56,7 @@ export async function POST(request: NextRequest) {
     // Check if user exists (paginated lookup)
     const user = await findAuthUserByEmail(adminClient, email);
 
-    if (!user) {
-      return NextResponse.json(
-        { error: 'No account found with this email address' },
-        { status: 404 }
-      );
-    }
-
-    // Check if already confirmed
-    if (user.email_confirmed_at) {
-      return NextResponse.json(
-        { 
-          success: true,
-          message: 'Your email is already confirmed. You can sign in now.',
-          alreadyConfirmed: true
-        },
-        { status: 200 }
-      );
-    }
+    if (!user || user.email_confirmed_at) return accepted();
 
     // Use the admin client to send the confirmation email
     // We'll use the regular client with resend method
@@ -83,25 +73,9 @@ export async function POST(request: NextRequest) {
 
     if (resendError) {
       console.error('[RESEND_CONFIRMATION] Failed to resend:', resendError.message);
-      
-      // Check for rate limit error
-      if (resendError.message?.includes('rate limit') || resendError.message?.includes('too many')) {
-        return NextResponse.json(
-          { error: 'Please wait a few minutes before requesting another email' },
-          { status: 429 }
-        );
-      }
-      
-      return NextResponse.json(
-        { error: 'Failed to resend confirmation email' },
-        { status: 400 }
-      );
     }
 
-    return NextResponse.json({
-      success: true,
-      message: 'Verification email sent! Please check your inbox and spam folder.'
-    });
+    return accepted();
 
   } catch (error: unknown) {
     console.error('[RESEND_CONFIRMATION] Error:', error);

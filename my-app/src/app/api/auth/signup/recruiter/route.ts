@@ -65,10 +65,11 @@ export async function POST(request: NextRequest) {
       const isOAuthUser = existingUser.app_metadata?.provider && existingUser.app_metadata.provider !== 'email';
       
       // Check ALL roles for this user (both with and without organization_id)
-      const { data: existingRoles } = await adminClient
+      const { data: existingRoles, error: rolesError } = await adminClient
         .from('user_roles')
         .select('id, role, organization_id, approval_status')
         .eq('user_id', userId);
+      if (rolesError) throw rolesError;
 
       // Check if user already has a recruiter role
       const recruiterRole = existingRoles?.find(r => r.role === 'recruiter' && r.organization_id === null);
@@ -119,7 +120,7 @@ export async function POST(request: NextRequest) {
         }
       }
 
-      // User exists but has no roles at all - this shouldn't happen but we'll allow it
+      // Signed in with Google but no role yet: the role and profile are created below
     } else {
       // Create new auth user
       const { data: authData, error: authError } = await adminClient.auth.admin.createUser({
@@ -176,47 +177,35 @@ export async function POST(request: NextRequest) {
       }
     }
 
-    // For new users only, create role and profile
-    if (isNewUser) {
-      // Create new recruiter role with NULL organization_id and pending approval
-      const { error: roleError } = await adminClient
-        .from('user_roles')
-        .insert({
-          user_id: userId,
-          organization_id: null, // Recruiters have no default org
-          role: 'recruiter',
-          approval_status: 'pending', // Requires approval to access organizations
-          assigned_by: null
-        });
+    // The profile comes first: a retry after a failure must still find an account without a role.
+    // upsert: the auth.users signup trigger may already have created the row.
+    // No role column on profiles: the recruiter role lives in user_roles.
+    const { error: profileError } = await adminClient
+      .from('profiles')
+      .upsert({
+        id: userId,
+        email,
+        full_name,
+        company_name: String(company_name).trim(),
+        phone: typeof phone === 'string' && phone.trim() ? phone.trim() : null,
+        organization_id: null // No default org
+      }, { onConflict: 'id' });
 
-      if (roleError) {
-        console.error('[RECRUITER_SIGNUP] Role assignment failed:', roleError.code, roleError.message);
-        // Rollback: delete auth user
-        await adminClient.auth.admin.deleteUser(userId);
-        return NextResponse.json(
-          { error: 'Failed to assign role' },
-          { status: 500 }
-        );
-      }
+    const { error: roleError } = profileError ? { error: null } : await adminClient
+      .from('user_roles')
+      .insert({
+        user_id: userId,
+        organization_id: null, // Recruiters have no default org
+        role: 'recruiter',
+        approval_status: 'pending', // Requires approval to access organizations
+        assigned_by: null
+      });
 
-      // Create the profile ONLY for new users (never overwrite an existing user's profile).
-      // upsert, not insert: the auth.users signup trigger may already have created the row.
-      // No role column on profiles: the recruiter role lives in user_roles.
-      const { error: profileError } = await adminClient
-        .from('profiles')
-        .upsert({
-          id: userId,
-          email,
-          full_name,
-          company_name: String(company_name).trim(),
-          phone: typeof phone === 'string' && phone.trim() ? phone.trim() : null,
-          organization_id: null // No default org
-        }, { onConflict: 'id' });
-
-      if (profileError) {
-        console.error('[RECRUITER_SIGNUP] Profile creation failed:', profileError.message);
-        // Don't rollback - profile creation is not critical
-      }
+    const setupError = profileError ?? roleError;
+    if (setupError) {
+      console.error('[RECRUITER_SIGNUP] Account setup failed:', setupError.code, setupError.message);
+      if (isNewUser) await adminClient.auth.admin.deleteUser(userId);
+      return NextResponse.json({ error: 'Failed to set up the account' }, { status: 500 });
     }
 
     const successMessage = isNewUser 

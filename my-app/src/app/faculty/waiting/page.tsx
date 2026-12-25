@@ -1,346 +1,57 @@
-/**
- * Faculty Waiting/Pending Approval Page
- * 
- * Shown to faculty members awaiting admin approval for organization access.
- * Checks the approval status by polling the server every 10 seconds (slower while the tab is hidden).
- * Maintains CampusSync dark glassmorphism theme.
- */
-
 'use client';
 
-import React, { useState, useRef } from 'react';
-import { useRouter } from 'next/navigation';
-import { Clock, CheckCircle, XCircle, RefreshCw, Wifi, WifiOff, GraduationCap, Building2 } from 'lucide-react';
-import Link from 'next/link';
-import Image from 'next/image';
-import { usePolling } from '@/hooks/usePolling';
-
-interface FacultyApprovalRequest {
-  organization_id: string;
-  organization_name: string;
-  approval_status: 'pending' | 'approved' | 'denied';
-  requested_at: string;
-  approved_at?: string;
-  approved_by?: string;
-  approval_notes?: string;
-}
+import { AppShell } from '@/components/app';
+import { RequestStatus } from '@/components/features/faculty/RequestStatus';
+import { useApprovalStatus } from '@/components/features/faculty/useApprovalStatus';
 
 export default function FacultyWaitingPage() {
-  const router = useRouter();
-  const [request, setRequest] = useState<FacultyApprovalRequest | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [refreshing, setRefreshing] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const redirectScheduled = useRef(false);
-
-  // Fetch approval status from the server. Resolves to false once approved (or signed out) so polling stops.
-  const fetchApprovalStatus = React.useCallback(async (): Promise<boolean> => {
-    try {
-      const res = await fetch('/api/auth/approval-status?role=faculty', { cache: 'no-store' });
-
-      if (res.status === 401) {
-        router.push('/login');
-        return false;
-      }
-      if (!res.ok) {
-        throw new Error('Failed to fetch approval status');
-      }
-
-      const data = (await res.json()) as {
-        has_role?: boolean;
-        organization_id: string | null;
-        organization_name: string | null;
-        approval_status: 'pending' | 'approved' | 'denied' | null;
-        requested_at: string | null;
-        approved_at?: string | null;
-        approved_by?: string | null;
-        approval_notes?: string | null;
-      };
-
-      if (!data.has_role || !data.approval_status) {
-        throw new Error('No faculty role found');
-      }
-
-      setRequest({
-        organization_id: data.organization_id ?? '',
-        organization_name: data.organization_name || 'Your Organization',
-        approval_status: data.approval_status,
-        requested_at: data.requested_at ?? new Date().toISOString(),
-        approved_at: data.approved_at ?? undefined,
-        approved_by: data.approved_by ?? undefined,
-        approval_notes: data.approval_notes ?? undefined,
-      });
-      setError(null);
-
-      // If approved, redirect to faculty dashboard (once)
-      if (data.approval_status === 'approved') {
-        if (!redirectScheduled.current) {
-          redirectScheduled.current = true;
-          setTimeout(() => {
-            router.push('/faculty/dashboard');
-          }, 2000);
-        }
-        return false;
-      }
-      return true;
-    } catch (err) {
-      console.error('Failed to fetch approval status:', err);
-      setError(err instanceof Error ? err.message : 'Failed to load approval status');
-      throw err; // counts as a failed poll: the next one is delayed
-    } finally {
-      setLoading(false);
-      setRefreshing(false);
-    }
-  }, [router]);
-
-  // Initial fetch, then every 10 s (slower while the tab is hidden)
-  const { healthy: pollHealthy, pollNow } = usePolling(fetchApprovalStatus);
-
-  // Manual refresh handler
-  const handleManualRefresh = () => {
-    setRefreshing(true);
-    void pollNow().finally(() => setRefreshing(false));
-  };
-
-  // Get status display
-  const getStatusDisplay = (status: string) => {
-    switch (status) {
-      case 'pending':
-        return {
-          icon: <Clock className="w-8 h-8" />,
-          color: 'text-yellow-300',
-          bgColor: 'bg-yellow-500/10',
-          borderColor: 'border-yellow-500/30',
-          title: 'Awaiting Approval',
-          description: 'Your faculty access request is being reviewed by an administrator'
-        };
-      case 'approved':
-        return {
-          icon: <CheckCircle className="w-8 h-8" />,
-          color: 'text-emerald-300',
-          bgColor: 'bg-emerald-500/10',
-          borderColor: 'border-emerald-500/30',
-          title: 'Approved!',
-          description: 'Your faculty access has been approved. Redirecting to dashboard...'
-        };
-      case 'denied':
-        return {
-          icon: <XCircle className="w-8 h-8" />,
-          color: 'text-red-300',
-          bgColor: 'bg-red-500/10',
-          borderColor: 'border-red-500/30',
-          title: 'Request Denied',
-          description: 'Your faculty access request was not approved'
-        };
-      default:
-        return {
-          icon: <Clock className="w-8 h-8" />,
-          color: 'text-white/60',
-          bgColor: 'bg-white/5',
-          borderColor: 'border-white/10',
-          title: 'Unknown Status',
-          description: 'Unable to determine approval status'
-        };
-    }
-  };
-
-  const statusDisplay = request ? getStatusDisplay(request.approval_status) : null;
+  const { request, error, checking, checkNow } = useApprovalStatus('faculty', 2000);
+  const organization = request?.organization_name ?? null;
 
   return (
-    <div className="min-h-screen bg-[#0A0F1E] overflow-hidden">
-      {/* Animated Background */}
-      <div className="fixed inset-0">
-        {/* Gradient orbs */}
-        <div className="absolute top-[10%] left-[10%] w-[500px] h-[500px] bg-yellow-500/20 rounded-full blur-[120px] animate-pulse" />
-        <div className="absolute bottom-[20%] right-[10%] w-[600px] h-[600px] bg-emerald-500/20 rounded-full blur-[120px] animate-pulse" style={{ animationDelay: '1s' }} />
-        
-        {/* Grid pattern */}
-        <div className="absolute inset-0 opacity-[0.03]">
-          <div 
-            className="absolute inset-0"
-            style={{
-              backgroundImage: 'linear-gradient(rgba(59, 130, 246, 0.5) 1px, transparent 1px), linear-gradient(90deg, rgba(59, 130, 246, 0.5) 1px, transparent 1px)',
-              backgroundSize: '50px 50px'
-            }}
-          />
-        </div>
-      </div>
-
-      {/* Content */}
-      <div className="relative z-10 min-h-screen flex flex-col">
-        {/* Header */}
-        <header className="pt-6 px-6">
-          <div className="max-w-7xl mx-auto flex items-center justify-between">
-            <Link 
-              href="/" 
-              className="flex items-center gap-3 group"
-            >
-              <div className="relative w-10 h-10 transition-transform duration-300 group-hover:scale-110">
-                <Image
-                  src="/logo-clean.svg"
-                  alt="CampusSync"
-                  width={40}
-                  height={40}
-                  className="w-full h-full object-contain transition-all duration-300 group-hover:brightness-110 group-hover:drop-shadow-[0_0_12px_rgba(59,130,246,0.5)]"
-                  priority
-                />
-              </div>
-              <span className="text-xl font-bold bg-gradient-to-r from-blue-400 to-emerald-400 bg-clip-text text-transparent">
-                CampusSync
-              </span>
-            </Link>
-
-            <div className="flex items-center gap-4">
-              {/* Auto-refresh status */}
-              <div className={`flex items-center gap-2 px-3 py-1.5 border rounded-lg text-xs font-medium transition-all ${
-                pollHealthy
-                  ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
-                  : 'bg-yellow-500/10 border-yellow-500/30 text-yellow-300'
-              }`}>
-                {pollHealthy ? (
-                  <>
-                    <Wifi className="w-3.5 h-3.5" />
-                    <span>Auto-refreshing</span>
-                  </>
-                ) : (
-                  <>
-                    <WifiOff className="w-3.5 h-3.5 animate-pulse" />
-                    <span>Connecting...</span>
-                  </>
-                )}
-              </div>
-
-              <button
-                onClick={handleManualRefresh}
-                disabled={refreshing}
-                className="px-4 py-2 bg-white/5 border border-white/10 text-white rounded-xl hover:bg-white/10 transition-all disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-2 text-sm font-medium"
-              >
-                <RefreshCw className={`w-4 h-4 ${refreshing ? 'animate-spin' : ''}`} />
-                Refresh
-              </button>
-            </div>
-          </div>
-        </header>
-
-        {/* Main Content */}
-        <main className="flex-1 px-6 py-12 flex items-center justify-center">
-          <div className="max-w-2xl w-full">
-            {/* Error Message */}
-            {error && (
-              <div className="mb-6 p-4 bg-red-500/10 border border-red-500/20 rounded-xl text-red-300 text-sm text-center">
-                {error}
-              </div>
-            )}
-
-            {/* Loading State */}
-            {loading ? (
-              <div className="text-center py-20">
-                <div className="inline-flex items-center gap-3 text-white/60">
-                  <div className="w-6 h-6 border-2 border-blue-500 border-t-transparent rounded-full animate-spin" />
-                  <span>Loading approval status...</span>
-                </div>
-              </div>
-            ) : request && statusDisplay ? (
-              <div className="space-y-6 animate-in fade-in slide-in-from-bottom-4 duration-700">
-                {/* Status Card */}
-                <div className={`${statusDisplay.bgColor} backdrop-blur-xl border ${statusDisplay.borderColor} rounded-3xl p-8 text-center`}>
-                  <div className={`inline-flex items-center justify-center w-20 h-20 rounded-full ${statusDisplay.bgColor} border ${statusDisplay.borderColor} mb-6 ${statusDisplay.color}`}>
-                    {statusDisplay.icon}
-                  </div>
-                  
-                  <h1 className={`text-3xl font-bold mb-3 ${statusDisplay.color}`}>
-                    {statusDisplay.title}
-                  </h1>
-                  
-                  <p className="text-lg text-white/70 mb-8">
-                    {statusDisplay.description}
-                  </p>
-
-                  {/* Organization Info */}
-                  <div className="bg-white/5 border border-white/10 rounded-xl p-6 mb-6">
-                    <div className="flex items-center gap-4 justify-center">
-                      <div className="w-12 h-12 rounded-xl bg-gradient-to-br from-blue-500 to-emerald-500 flex items-center justify-center">
-                        <Building2 className="w-6 h-6 text-white" />
-                      </div>
-                      <div className="text-left">
-                        <p className="text-sm text-white/60">Organization</p>
-                        <h3 className="text-lg font-semibold text-white">{request.organization_name}</h3>
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* Request Info */}
-                  <div className="flex items-center justify-center gap-8 text-sm text-white/60">
-                    <div>
-                      <p className="mb-1">Role</p>
-                      <div className="flex items-center gap-2 text-white font-medium">
-                        <GraduationCap className="w-4 h-4" />
-                        Faculty
-                      </div>
-                    </div>
-                    <div className="w-px h-8 bg-white/10" />
-                    <div>
-                      <p className="mb-1">Requested</p>
-                      <p className="text-white font-medium">
-                        {new Date(request.requested_at).toLocaleDateString()}
-                      </p>
-                    </div>
-                  </div>
-
-                  {/* Approval Notes */}
-                  {request.approval_notes && (
-                    <div className="mt-6 p-4 bg-white/5 border border-white/10 rounded-xl text-left">
-                      <p className="text-xs text-white/60 uppercase font-semibold mb-2">Admin Note</p>
-                      <p className="text-white/80 italic">{request.approval_notes}</p>
-                    </div>
-                  )}
-
-                  {/* Action Button */}
-                  {request.approval_status === 'pending' && (
-                    <div className="mt-8 p-4 bg-blue-500/10 border border-blue-500/20 rounded-xl">
-                      <p className="text-sm text-blue-300">
-                        <strong>Tip:</strong> This page checks for updates automatically. 
-                        You&apos;ll be redirected immediately once approved!
-                      </p>
-                    </div>
-                  )}
-
-                  {request.approval_status === 'denied' && (
-                    <div className="mt-8">
-                      <p className="text-sm text-white/60 mb-4">
-                        If you believe this is an error, please contact your organization administrator.
-                      </p>
-                      <Link
-                        href="/"
-                        className="inline-flex items-center gap-2 px-6 py-3 bg-gradient-to-r from-blue-500 to-emerald-500 text-white rounded-xl font-semibold hover:scale-105 transition-all"
-                      >
-                        Return to Home
-                      </Link>
-                    </div>
-                  )}
-                </div>
-
-                {/* Help Section */}
-                <div className="bg-white/5 backdrop-blur-xl border border-white/10 rounded-2xl p-6 text-center">
-                  <h3 className="text-lg font-semibold text-white mb-2">Need Help?</h3>
-                  <p className="text-sm text-white/60">
-                    Contact your organization administrator if you have questions about your approval status.
-                  </p>
-                </div>
-              </div>
-            ) : (
-              <div className="text-center py-20 bg-white/5 backdrop-blur-xl border border-white/10 rounded-2xl">
-                <p className="text-white/60">No approval request found</p>
-              </div>
-            )}
-          </div>
-        </main>
-
-        {/* Footer */}
-        <footer className="py-6 text-center text-sm text-white/50">
-          <p>&copy; {new Date().getFullYear()} CampusSync. All rights reserved.</p>
-        </footer>
-      </div>
-    </div>
+    <AppShell
+      role="none"
+      title="Faculty access"
+      actions={
+        <button type="button" className="cs-btn cs-btn-quiet" onClick={checkNow} disabled={checking}>
+          {checking ? 'Checking' : 'Check now'}
+        </button>
+      }
+    >
+      {error && <p role="alert" className="cs-note cs-note-bad mb-6 max-w-3xl">{error}</p>}
+      {!request && !error && <p role="status" className="cs-muted">Loading your request</p>}
+      {request && (
+        <RequestStatus
+          request={request}
+          heading={{
+            pending: 'Your organization has to approve you first',
+            approved: 'Access approved. Opening the review queue.',
+            denied: 'Request denied',
+          }}
+          facts={[
+            ['Organization', organization ?? 'Not recorded'],
+            ['Role', 'Faculty'],
+          ]}
+        >
+          {request.approval_status === 'pending' && (
+            <>
+              <p>
+                An administrator of {organization ?? 'your organization'} decides who may review student certificates. Once you are
+                approved, the review queue opens here.
+              </p>
+              <p className="cs-muted">
+                This page checks for the decision by itself while it is open. You can also close it and sign in again later.
+              </p>
+            </>
+          )}
+          {request.approval_status === 'denied' && (
+            <p>
+              You cannot review certificates with this account. If you think this is a mistake, contact an administrator of{' '}
+              {organization ? 'the organization' : 'your organization'}.
+            </p>
+          )}
+        </RequestStatus>
+      )}
+    </AppShell>
   );
 }

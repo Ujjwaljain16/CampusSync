@@ -84,9 +84,16 @@ export const PUT = withSession<{ orgId: string }>(async (request, { user, params
   const admin = await createSupabaseAdminClient();
 
   // Anti-squatting incl. wildcard overlaps (the UNIQUE(domain) constraint only catches exact duplicates)
+  // Only for new domains: an older overlap on a kept domain must not block every other change.
+  const { rows: current, error: currentError } = await listOrgDomains(admin, orgId);
+  if (currentError) {
+    console.error('Error fetching domains:', currentError);
+    return apiError.internal('Failed to validate domains');
+  }
+  const added = normalized.filter((domain) => !current.some((r) => r.domain === domain));
   let conflict;
   try {
-    conflict = await findDomainConflict(admin, orgId, normalized);
+    conflict = await findDomainConflict(admin, orgId, added);
   } catch (err) {
     console.error('Domain conflict check failed:', err);
     return apiError.internal('Failed to validate domains');

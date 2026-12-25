@@ -26,7 +26,7 @@ Note: a production build served over plain `http://localhost` (for example `next
 
 | Flow | How it works now |
 | --- | --- |
-| Email + password login | Login page calls `POST /api/auth/login`. The server signs in and the response carries the HttpOnly cookies. The response body has `role`, `organization_id`, `approval_status` and `redirectTo`, never a token. Wrong email, wrong password and unknown account all give the same 401 message. Rate limited per client address and per account. |
+| Email + password login | Login page calls `POST /api/auth/login`. The server signs in and the response carries the HttpOnly cookies. The response body has `role`, `organization_id`, `approval_status` and `redirectTo`, never a token. Wrong email, wrong password and unknown account all give the same 401 message. Rate limited per client address, per client and account, and per account, across all instances ([RATE-LIMITING.md](./RATE-LIMITING.md)). |
 | Google login | Unchanged: `/api/auth/oauth/google` starts it, `/api/auth/callback` finishes it. Both now write HttpOnly cookies. |
 | Email confirmation (signup) | Unchanged: `/auth/confirm` verifies the token and writes HttpOnly cookies. |
 | Session refresh | The middleware refreshes an expiring session on page requests and rewrites the cookies HttpOnly. API routes read the cookies on every request. |
@@ -35,8 +35,7 @@ Note: a production build served over plain `http://localhost` (for example `next
 | Reset link opened | Either `/reset-password?token_hash=...&type=recovery` (the page posts the token to `POST /api/auth/password-reset/verify`, which sets the cookies), or the PKCE `code` flow through `/api/auth/callback?redirectTo=/reset-password` (the callback exchanges the code, then goes straight to `/reset-password`). |
 | New password | `POST /api/auth/password-reset/update` needs the recovery session cookie, applies the same password rule as the page (8 to 72 bytes), sets the password, then ends **all** of the user's sessions (global sign-out). The user logs in again. |
 
-`POST /api/auth/complete-login` (token hand-over from the old browser login) is no longer called by the app. It is
-kept, unchanged apart from the cookie flags, for any external caller.
+`POST /api/auth/complete-login` (token hand-over from the old browser login) has been removed.
 
 ## Why polling replaced realtime
 
@@ -81,8 +80,8 @@ this release.
 - The password update route accepts any valid session, not only a recovery session. That matches the previous
   behaviour (the browser called `updateUser` directly). Supabase's "require current password / recent login to change
   password" project setting is the way to tighten it.
-- The in-memory rate limiter is per server instance (see `src/lib/rateLimit.ts`); on serverless hosting it is a best
-  effort brake, not a guarantee.
+- The password-reset routes use only the in-memory rate limiter, which is per server instance (see
+  `src/lib/rateLimit.ts`); on serverless hosting it is a best effort brake, not a guarantee.
 - An attacker who can run script on a page can still make requests as the user (same-origin `fetch`) while the page is
   open; HttpOnly stops them from copying the session out. Keep the Content-Security-Policy strict.
 
@@ -108,11 +107,10 @@ Use a private window per scenario so no old cookies interfere.
 8. Organization switcher still lists the right organizations for a user with several, and for a super admin.
 9. In the browser console on any signed-in page, `document.cookie` does **not** list any `sb-*` cookie, and the
    Application/Storage cookie view shows them with HttpOnly and Secure ticked.
-10. `/test-email` is still a 404 in production.
 
 ## Rollback
 
-Revert the pull request and redeploy. After a rollback the old browser login comes back; a user who still holds an
+Revert the pull request, restore `/api/auth/complete-login` (removed later, and needed by the old login) and redeploy. After a rollback the old browser login comes back; a user who still holds an
 HttpOnly cookie signs in through `complete-login`, which overwrites it from the server, so signing out and in again is
 enough. If a browser seems stuck, clearing the site's cookies fixes it. No database or Supabase configuration changed,
 so there is nothing else to undo.

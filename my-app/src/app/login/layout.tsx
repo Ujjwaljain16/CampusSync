@@ -1,15 +1,15 @@
 import { Metadata } from "next";
 
 export const metadata: Metadata = {
-  title: "Sign In | CampusSync",
-  description: "Sign in to your CampusSync account to manage your verified credentials and connect with career opportunities.",
+  title: "Sign in",
+  description: "Sign in to CampusSync to upload, review or look up certificates.",
   openGraph: {
-    title: "Sign In | CampusSync",
-    description: "Sign in to your CampusSync account to manage your verified credentials and connect with career opportunities.",
+    title: "Sign in",
+    description: "Sign in to CampusSync to upload, review or look up certificates.",
   },
   twitter: {
-    title: "Sign In | CampusSync",
-    description: "Sign in to your CampusSync account to manage your verified credentials and connect with career opportunities.",
+    title: "Sign in",
+    description: "Sign in to CampusSync to upload, review or look up certificates.",
   },
 };
 

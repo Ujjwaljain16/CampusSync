@@ -5,7 +5,7 @@ import { uuid } from '../../helpers/fakeSupabase';
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { POST as recruiterSignupPOST } from '@/app/api/auth/signup/recruiter/route';
 import { POST as studentFacultySignupPOST } from '@/app/api/auth/signup/student-faculty/route';
-import { POST as addAdminPOST } from '@/app/api/v2/admin/super/organizations/[orgId]/admins/add/route';
+import { POST as addAdminPOST } from '@/app/api/v2/admin/super/organizations/[orgId]/admins/route';
 import { GET as rolesGET } from '@/app/api/admin/roles/route';
 
 const ORG_A = uuid(1);
@@ -86,7 +86,7 @@ describe('adding an organization admin', () => {
   it('creates the new user profile without a role column', async () => {
     harness.signIn(SUPER);
     const res = await addAdminPOST(
-      req(`/api/v2/admin/super/organizations/${ORG_A}/admins/add`, {
+      req(`/api/v2/admin/super/organizations/${ORG_A}/admins`, {
         method: 'POST',
         body: { email: 'fresh@a.edu', full_name: 'Fresh Admin', role: 'org_admin', password: 'longenough1' },
       }),

@@ -64,10 +64,10 @@ export async function GET() {
         
         if (error.message.includes('infinite recursion detected in policy')) {
           errorType = 'Policy Recursion Error';
-          solution = 'The RLS policies are causing infinite recursion. Run the policy fix migration (003_fix_recursion_completely.sql).';
+          solution = 'The RLS policies are causing infinite recursion. Apply the pending files in supabase/migrations.';
         } else if (error.message.includes('relation "user_roles" does not exist')) {
           errorType = 'Missing Table Error';
-          solution = 'The user_roles table doesn\'t exist. Run the database migrations starting with 001_create_user_roles.sql.';
+          solution = 'The user_roles table doesn\'t exist. Apply the files in supabase/migrations (docs/MIGRATIONS.md).';
         } else if (error.message.includes('permission denied')) {
           errorType = 'Permission Error';
           solution = 'Database permissions are not set correctly. Check RLS policies.';

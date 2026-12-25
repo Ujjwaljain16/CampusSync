@@ -3,6 +3,7 @@ import { createSupabaseServerClient } from '@/lib/supabaseServer';
 import { enforceRateLimit, RateLimitPresets } from '@/lib/rateLimit';
 import { isMissingColumnError, VISIBILITY_COLUMNS } from '@/lib/privacy/visibility';
 import { isPlainObject } from '@/lib/privacy/sanitize';
+import { parseGpa, parseGraduationYear } from '@/lib/profileFields';
 
 /**
  * Own-profile completion + privacy settings.
@@ -87,24 +88,10 @@ export async function POST(request: NextRequest) {
     const textError = university.error ?? major.error ?? location.error;
     if (textError) return NextResponse.json({ error: textError }, { status: 400 });
 
-    let graduationYear: number | undefined;
-    if (graduation_year !== undefined && graduation_year !== null && graduation_year !== '') {
-      const n = typeof graduation_year === 'number' ? graduation_year : typeof graduation_year === 'string' ? Number(graduation_year.trim()) : NaN;
-      const maxYear = new Date().getFullYear() + 10;
-      if (!Number.isInteger(n) || n < 1950 || n > maxYear) {
-        return NextResponse.json({ error: `graduation_year must be a whole year between 1950 and ${maxYear}` }, { status: 400 });
-      }
-      graduationYear = n;
-    }
-
-    let gpaValue: number | undefined;
-    if (gpa !== undefined && gpa !== null && gpa !== '') {
-      const n = typeof gpa === 'number' ? gpa : typeof gpa === 'string' ? Number(gpa.trim()) : NaN;
-      if (!Number.isFinite(n) || n < 0 || n > 10) {
-        return NextResponse.json({ error: 'gpa must be a number between 0 and 10' }, { status: 400 });
-      }
-      gpaValue = n;
-    }
+    const { value: graduationYear, error: yearError } = parseGraduationYear(graduation_year);
+    const { value: gpaValue, error: gpaError } = parseGpa(gpa);
+    const numberError = yearError ?? gpaError;
+    if (numberError) return NextResponse.json({ error: numberError }, { status: 400 });
 
     for (const [key, value] of [
       ['public_portfolio_enabled', public_portfolio_enabled],

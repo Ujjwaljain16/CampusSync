@@ -69,4 +69,3 @@ sequenceDiagram
 - The limiters on the four routes are the in-memory, per-instance limiter (`src/lib/rateLimit.ts`), a best-effort
   brake on serverless hosting. The global Postgres limiter is not wired to these routes (see
   [RATE-LIMITING.md](./RATE-LIMITING.md)).
-- The old `/api/auth/check-user-exists` call is no longer part of the reset flow.

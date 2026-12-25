@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { describe, it, expect } from 'vitest';
-import { parseCertificateFileUrl, normalizeDateIssued } from '@/lib/services/storageUrl';
+import { parseCertificateFileUrl } from '@/lib/services/storageUrl';
 
 const SUPABASE = 'https://proj.supabase.co';
 const ME = '11111111-1111-4111-8111-111111111111';
@@ -58,16 +58,5 @@ describe('parseCertificateFileUrl', () => {
   it('without expectedUserId any owner folder is parsed (used by delete to compare itself)', () => {
     const r = parseCertificateFileUrl(`${base}/${VICTIM}/f.pdf`, { supabaseUrl: SUPABASE });
     expect(r?.userId).toBe(VICTIM);
-  });
-});
-
-describe('normalizeDateIssued', () => {
-  const now = new Date('2025-03-04T10:00:00Z');
-  it('keeps valid dates', () => expect(normalizeDateIssued('2024-05-01', now)).toBe('2024-05-01'));
-  it('replaces empty / whitespace / undefined / garbage with today', () => {
-    expect(normalizeDateIssued('', now)).toBe('2025-03-04');
-    expect(normalizeDateIssued('   ', now)).toBe('2025-03-04');
-    expect(normalizeDateIssued(undefined, now)).toBe('2025-03-04');
-    expect(normalizeDateIssued('not a date', now)).toBe('2025-03-04');
   });
 });

@@ -27,15 +27,17 @@ vi.mock('@/lib/supabaseServer', () => ({
       }),
     },
   })),
+  createSupabaseAdminClient: vi.fn(async () => ({ storage: { from: () => ({ upload: (...a: unknown[]) => upload(...a) }) } })),
   getServerUserWithRole: (...a: unknown[]) => getServerUserWithRole(...a),
 }));
 
 const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4]);
 
-async function call(content: Uint8Array, opts: { name?: string; type?: string; length?: number } = {}) {
+async function call(content: Uint8Array, opts: { name?: string; type?: string; length?: number; mode?: string } = {}) {
   const { POST } = await import('@/app/api/certificates/ocr-gemini/route');
   const form = new FormData();
   form.append('file', new File([content as unknown as BlobPart], opts.name ?? 'cert.png', { type: opts.type ?? 'image/png' }));
+  if (opts.mode) form.append('mode', opts.mode);
   // Serialise the multipart body so we can set Content-Length like a browser does
   const probe = new Request('http://localhost/api/certificates/ocr-gemini', { method: 'POST', body: form });
   const raw = await probe.arrayBuffer();
@@ -106,6 +108,20 @@ describe('POST /api/certificates/ocr-gemini', () => {
 
     expect(generateContent).not.toHaveBeenCalled();
     expect(upload).not.toHaveBeenCalled();
+  });
+
+  it('allows a student whose highest role is in another organization', async () => {
+    getServerUserWithRole.mockResolvedValueOnce({ user: { id: 'x' }, role: 'faculty', approvalStatus: 'approved', organizationId: 'org-2', studentOrganizationId: 'org-1' });
+    expect((await call(PNG, { mode: 'manual' })).status).toBe(200);
+  });
+
+  it('returns no signed readings when HOLDER_NAME_SECRET is not set', async () => {
+    vi.stubEnv('HOLDER_NAME_SECRET', '');
+    generateContent.mockResolvedValue(geminiText({ title: 'T', recipient: 'Ada', confidence: 0.8 }));
+    const res = await call(PNG);
+    expect(res.status).toBe(200);
+    expect((await res.json()).data).toMatchObject({ recipientReading: null, confidenceReading: null, ocr: { confidence: 0.8 } });
+    vi.unstubAllEnvs();
   });
 
   it('calls Gemini first and uploads only after a successful parse; normalizes output', async () => {
@@ -189,6 +205,21 @@ describe('POST /api/certificates/ocr-gemini', () => {
     expect(res.status).toBe(500);
     const text = await res.text();
     expect(text).not.toContain('bucket error');
+  });
+
+  it('manual mode stores the file without calling Gemini, even when Gemini is not set up', async () => {
+    delete process.env.GEMINI_API_KEY;
+    const res = await call(PNG, { mode: 'manual' });
+    expect(res.status).toBe(200);
+    expect(generateContent).not.toHaveBeenCalled();
+    expect(upload).toHaveBeenCalledTimes(1);
+    expect((await res.json()).data.ocr).toMatchObject({ title: '', confidence: null });
+  });
+
+  it('manual mode still refuses a file whose content does not match its type', async () => {
+    const res = await call(new Uint8Array([1, 2, 3, 4]), { mode: 'manual' });
+    expect(res.status).toBe(400);
+    expect(upload).not.toHaveBeenCalled();
   });
 
   it('is unavailable (503) without a Gemini key and stores nothing', async () => {
