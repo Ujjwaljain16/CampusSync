@@ -121,15 +121,12 @@ describe('Email Service', () => {
       await emailService.sendRoleApproved('user@example.com', {
         requestedRole: 'faculty',
         dashboardUrl: 'javascript:alert(document.cookie)',
-        portfolioUrl: 'data:text/html;base64,AAAA',
       });
 
       const html = sendMail.mock.calls[0][0].html as string;
       expect(html).not.toContain('javascript:');
-      expect(html).not.toContain('data:text/html');
-      // dashboard link falls back to the configured site URL; portfolio link is dropped
+      // the dashboard link falls back to the configured site URL
       expect(html).toContain('href="https://campussync.example.test/"');
-      expect(html).not.toContain('View Your Portfolio');
     });
 
     it('escapes quotes inside otherwise valid URLs', async () => {
@@ -138,11 +135,29 @@ describe('Email Service', () => {
 
       await emailService.sendCertificateApproved('user@example.com', {
         certificateTitle: 'T',
-        portfolioUrl: 'https://ok.example/p?q="onclick="x',
+        dashboardUrl: 'https://ok.example/p?q="onclick="x',
       });
 
       const html = sendMail.mock.calls[0][0].html as string;
+      expect(html).toContain('href="https://ok.example/p?q=');
       expect(html).not.toContain('"onclick="x');
+    });
+
+    it('approval and rejection emails link to the dashboard', async () => {
+      const sendMail = vi.fn().mockResolvedValue({ messageId: 'id-6' });
+      const { emailService } = await loadService(sendMail);
+      const data = { certificateTitle: 'T', dashboardUrl: 'https://campussync.example.test/student/dashboard' };
+
+      await emailService.sendCertificateApproved('user@example.com', data);
+      await emailService.sendCertificateRejected('user@example.com', data);
+
+      expect(sendMail).toHaveBeenCalledTimes(2);
+      for (const [mail] of sendMail.mock.calls) {
+        expect(mail.html).toContain(
+          '<a href="https://campussync.example.test/student/dashboard" class="button">Open Your Dashboard</a>'
+        );
+        expect(mail.html).not.toContain('portfolio');
+      }
     });
 
     it('strips line breaks from the subject to prevent header injection', async () => {

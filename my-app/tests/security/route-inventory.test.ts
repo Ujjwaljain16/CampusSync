@@ -24,10 +24,8 @@ const API_DIR = join(SRC, 'app', 'api');
 
 /** Route (path under src/app/api, without `/route.ts`) -> why it is intentionally unguarded. */
 const PUBLIC_ROUTES: Record<string, string> = {
-  'admin/impersonate': 'Disabled stub: every method returns 404, no logic.',
   'auth/check-email': 'Pre-login flow: reports whether an email is registered (rate limited).',
   'auth/check-env': 'Reports only booleans about public Supabase config presence; no secrets.',
-  'auth/check-user-exists': 'Pre-login/signup flow: existence check by email (rate limited).',
   'auth/login': 'Pre-login flow: server-side email/password sign-in that sets the HttpOnly session cookies (rate limited per address and per account, one generic error for bad credentials).',
   'auth/oauth/google': 'OAuth sign-in entry point; unauthenticated by nature.',
   'auth/password-reset/request': 'Pre-login flow: asks for a reset email; always answers 200 with a generic message (rate limited per address and per mailbox).',
@@ -38,15 +36,14 @@ const PUBLIC_ROUTES: Record<string, string> = {
   'auth/signup/student-faculty': 'Public sign-up for students/faculty.',
   'auth/validate-email': 'Pre-signup email format/domain validation; no data access.',
   'certificates/verify': 'Public verification of a credential JWS (rate limited); returns validity only.',
+  'client-error': 'Browser crash reports for the server log (rate limited, size capped, no data access).',
   'credentials/sd/verify': 'Public SD-JWT presentation verification for recruiters (rate limited, feature-flagged); returns only claims the holder disclosed, fails closed on revocation lookup errors.',
   'diagnose': 'Connectivity diagnostics; public (review: consider restricting in production).',
   'health': 'Liveness probe for uptime monitors.',
-  'recruiter/bulk-verify': 'Retired: returns 410 Gone and never touches the database (recruiters must not change verification status).',
-  'notifications/role-approval': 'Retired: every method returns 410 Gone, no logic and no data access.',
   'ping-supabase': 'Keep-alive ping for external uptime monitors; no user data.',
   'public/portfolio/[userId]': 'Public student portfolio by design (review: expose only opted-in fields).',
-  'recruiter/verify-credential': 'Public credential verification by JWS/VC (rate limited).',
   'status/revocation/[listId]': 'Public by design: issuer-signed revocation bitstring so third parties can verify offline; opaque indexes only, 404 unless VC_STATUS_LIST_ENABLED (rate limited).',
+  'vcs/check-name': 'Public yes/no check of a typed name against a credential (rate limited, never returns the name).',
   'vcs/verify': 'Public credential verification endpoint (rate limited).',
   'transparency/sth': 'Public by design: latest signed tree head of the transparency log (read-only, rate limited, flag-gated).',
   'transparency/proof/inclusion': 'Public by design: Merkle inclusion proof anyone can verify offline (read-only, rate limited, flag-gated).',

@@ -6,7 +6,6 @@ import { describe, it, expect, beforeEach } from 'vitest';
 import { GET as rolesGET, POST as rolesPOST, DELETE as rolesDELETE } from '@/app/api/admin/roles/route';
 import { POST as changePOST } from '@/app/api/admin/roles/change/route';
 import { POST as inviteePOST } from '@/app/api/admin/invite/route';
-import { POST as notifPOST } from '@/app/api/notifications/role-approval/route';
 import { POST as approvePOST } from '@/app/api/admin/role-requests/[id]/approve/route';
 import { POST as denyPOST } from '@/app/api/admin/role-requests/[id]/deny/route';
 
@@ -338,11 +337,5 @@ describe('role requests', () => {
     const second = await denyPOST(req(`/api/admin/role-requests/${REQ}/deny`, { method: 'POST' }), params({ id: REQ }));
     expect(second.status).toBe(409);
     expect(harness.db.rows('role_requests')[0].status).toBe('rejected');
-  });
-
-  it('legacy notifications/role-approval route is gone (410)', async () => {
-    harness.signIn(ADMIN_A);
-    const res = await notifPOST();
-    expect(res.status).toBe(410);
   });
 });

@@ -1,911 +1,398 @@
 'use client';
 
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { CheckCircle, Clock, XCircle, AlertCircle, Eye, Users, Zap, Brain, Shield, Star, Filter, CheckSquare, Square, BarChart3, TrendingUp, Activity, Target, RefreshCw } from 'lucide-react';
-import LogoutButton from '../../../components/LogoutButton';
-import { toast } from '@/components/ui/toast';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { AppShell, Dialog } from '@/components/app';
 import { CertificateFileLink } from '@/components/CertificateFileLink';
+import { toast } from '@/components/ui/toast';
+import { callApi, messageOf } from '@/components/features/faculty/api';
+import { CertificateFields } from '@/components/features/faculty/CertificateFields';
+import { DocumentPreview } from '@/components/features/faculty/DocumentPreview';
+import { FacultyFigures } from '@/components/features/faculty/FacultyFigures';
+import { ReasonDialog } from '@/components/features/faculty/ReasonDialog';
+import { FailedDecisions, MissingCredentials } from '@/components/features/faculty/ResultNotes';
+import { ReviewQueue } from '@/components/features/faculty/ReviewQueue';
+import {
+  confidenceOf,
+  plural,
+  type BatchResponse,
+  type Issuance,
+  type PendingCertificate,
+  type ResultItem,
+} from '@/components/features/faculty/types';
+import { useUnissued, type UnissuedCertificate } from '@/components/features/faculty/useUnissued';
 
-interface PendingCert {
-  id: string;
-  title: string;
-  institution: string;
-  date_issued: string;
-  description?: string;
-  file_url?: string;
-  student_id: string; // Fixed: Use student_id instead of user_id
-  created_at: string;
-  confidence_score?: number;
-  auto_approved?: boolean;
-  verification_method?: string;
-  verification_details?: Record<string, unknown>;
+type OpenDialog = 'reject' | 'reject-many' | 'approve-many' | null;
+
+/** The certificate to show once `gone` have left the list: the next one, else the one before. */
+function neighbour(list: PendingCertificate[], openId: string | null, gone: ReadonlySet<string>): string | null {
+  const at = Math.max(0, list.findIndex((c) => c.id === openId));
+  const next = list.slice(at).find((c) => !gone.has(c.id)) ?? list.slice(0, at).reverse().find((c) => !gone.has(c.id));
+  return next?.id ?? null;
 }
 
-interface Analytics {
-  overview: {
-    totalCertificates: number;
-    autoApproved: number;
-    pending: number;
-    verified: number;
-    rejected: number;
-    autoApprovalRate: number;
-    averageConfidence: number | null;
-  };
-  confidenceDistribution: {
-    high: number;
-    medium: number;
-    low: number;
-  };
-  verificationMethods: {
-    qr_verified: number;
-    logo_match: number;
-    template_match: number;
-    ai_confidence: number;
-    manual_review: number;
-  };
-  dailyActivity: Record<string, { total: number; verified: number; pending: number; rejected: number }>;
-  topInstitutions: Array<{ institution: string; count: number }>;
-  ocrMetrics?: {
-    totalExtractions: number;
-    highQuality: number;
-    mediumQuality: number;
-    lowQuality: number;
-    averageScore: number;
-    successRate: number;
-  };
-  confidencePercentiles?: {
-    p25: number;
-    p50: number;
-    p75: number;
-    p90: number;
-  };
-  confidenceTrend?: Record<string, { scores: number[]; avgScore: number; count: number }>;
-}
+const isTyping = (el: EventTarget | null) =>
+  el instanceof HTMLElement &&
+  (el.isContentEditable || el.matches('textarea, select, input:not([type="checkbox"])'));
 
 export default function FacultyDashboardPage() {
+  const [rows, setRows] = useState<PendingCertificate[] | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
-  const [rows, setRows] = useState<PendingCert[]>([]);
   const [error, setError] = useState<string | null>(null);
-  const [actioning, setActioning] = useState<string | null>(null);
-  const [selectedCerts, setSelectedCerts] = useState<Set<string>>(new Set());
-  const [filterStatus, setFilterStatus] = useState<'all' | 'low_confidence' | 'manual_review'>('all');
-  const [showFilters, setShowFilters] = useState(false);
-  const [batchActioning, setBatchActioning] = useState(false);
-  const [analytics, setAnalytics] = useState<Analytics | null>(null);
-  const [analyticsLoading, setAnalyticsLoading] = useState(false);
-  const [showAnalytics, setShowAnalytics] = useState(false);
+  const [openId, setOpenId] = useState<string | null>(null);
+  const [checked, setChecked] = useState<ReadonlySet<string>>(new Set());
+  const [lowOnly, setLowOnly] = useState(false);
+  const [dialog, setDialog] = useState<OpenDialog>(null);
+  const [busy, setBusy] = useState(false);
+  const unissued = useUnissued();
+  const [failures, setFailures] = useState<ResultItem[]>([]);
+  // A second key press can arrive before the disabled state is rendered.
+  const busyRef = useRef(false);
+  const detailRef = useRef<HTMLElement>(null);
 
-  const fetchRows = useCallback(async () => {
+  const load = useCallback(async () => {
     setLoading(true);
-    setError(null);
+    setLoadError(null);
     try {
-      let pending: PendingCert[] = [];
-      try {
-        const res = await fetch('/api/certificates/pending');
-        const json = await res.json();
-        if (!res.ok) throw new Error(json.error || 'Failed to load');
-        pending = json.data as PendingCert[];
-        console.log(`[Faculty Dashboard] Loaded ${pending.length} pending certificates`);
-      } catch (err) {
-        console.error('Failed to fetch certificates/pending:', err);
-        throw err;
-      }
-
-      console.log(`[Faculty Dashboard] Total pending items: ${pending.length}`);
-
-      // Fetch verification details for each certificate
-      const certificatesWithDetails = await Promise.all(
-        (pending as PendingCert[]).map(async (cert) => {
-          try {
-            // Fetch certificate metadata directly (these are from certificates table)
-            const cmdRes = await fetch(`/api/certificates/metadata/${encodeURIComponent(cert.id)}`);
-            if (cmdRes.ok) {
-              const cmd = await cmdRes.json();
-              if (cmd?.data) {
-                return {
-                  ...cert,
-                  confidence_score: cmd.data.ai_confidence_score || cert.confidence_score || 0,
-                  verification_details: cmd.data.verification_details || cert.verification_details || {},
-                  auto_approved: cmd.data.auto_approved ?? cert.auto_approved ?? false,
-                  verification_method: cmd.data.verification_method || cert.verification_method || null,
-                };
-              }
-            } else {
-              // Log the error response for debugging
-              const errorData = await cmdRes.json().catch(() => ({ error: 'Unknown error' }));
-              console.error('Failed to fetch metadata for cert:', cert.id, 'Status:', cmdRes.status, 'Error:', errorData);
-            }
-          } catch (error) {
-            console.error('Exception fetching metadata for cert:', cert.id, error);
-          }
-          // Return certificate with default values if metadata fetch fails
-          return {
-            ...cert,
-            confidence_score: cert.confidence_score || 0,
-            verification_details: cert.verification_details || {},
-            auto_approved: cert.auto_approved ?? false,
-            verification_method: cert.verification_method || null,
-          };
-        })
-      );
-      
-      console.log(`[Faculty Dashboard] Setting ${certificatesWithDetails.length} certificates with details:`, certificatesWithDetails);
-      setRows(certificatesWithDetails);
-    } catch (e: unknown) {
-      setError(e instanceof Error ? e.message : 'Unexpected error');
+      const list = (await callApi<PendingCertificate[] | null>('/api/certificates/pending')) ?? [];
+      setRows(list);
+      const ids = new Set(list.map((c) => c.id));
+      setChecked((prev) => new Set([...prev].filter((id) => ids.has(id))));
+      return list;
+    } catch (e) {
+      setLoadError(messageOf(e));
+      return null;
     } finally {
       setLoading(false);
     }
   }, []);
 
-  const fetchAnalytics = useCallback(async () => {
-    setAnalyticsLoading(true);
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  const visible = (rows ?? []).filter((c) => !lowOnly || (confidenceOf(c) ?? 0) < 0.9);
+  const index = Math.max(0, visible.findIndex((c) => c.id === openId));
+  const open = visible[index] ?? null;
+  const checkedRows = visible.filter((c) => checked.has(c.id));
+  const mismatched = checkedRows.filter((c) => c.certificate_name?.comparison === 'different');
+
+  function settle(ids: string[]) {
+    const gone = new Set(ids);
+    setOpenId(neighbour(visible, open?.id ?? null, gone));
+    setRows((prev) => (prev ?? []).filter((c) => !gone.has(c.id)));
+    setChecked((prev) => new Set([...prev].filter((id) => !gone.has(id))));
+  }
+
+  /** Someone else may have decided, or the answer may have been lost: show what the server has. */
+  async function resync() {
+    void unissued.reload();
+    const list = await load();
+    if (!list) return;
+    const ids = new Set(list.map((c) => c.id));
+    setOpenId(neighbour(visible, open?.id ?? null, new Set(visible.filter((c) => !ids.has(c.id)).map((c) => c.id))));
+  }
+
+  async function run(task: () => Promise<void>) {
+    if (busyRef.current) return;
+    busyRef.current = true;
+    setBusy(true);
+    setError(null);
     try {
-      const res = await fetch('/api/analytics/faculty');
-      const json = await res.json();
-      if (res.ok) {
-        setAnalytics(json.data);
-      }
-    } catch (e) {
-      console.error('Failed to fetch analytics:', e);
+      await task();
     } finally {
-      setAnalyticsLoading(false);
+      busyRef.current = false;
+      setBusy(false);
     }
-  }, []);
+  }
+
+  const decide = (cert: PendingCertificate, rejectReason?: string) =>
+    run(async () => {
+      try {
+        if (rejectReason !== undefined) {
+          await callApi('/api/certificates/approve', { certificateId: cert.id, status: 'rejected', rejectReason });
+          toast.success('Rejected', `${cert.title}. The student can see your reason.`);
+        } else {
+          const data = await callApi<{ issuance?: Issuance }>('/api/certificates/approve', {
+            certificateId: cert.id,
+            status: 'verified',
+            issue: true,
+          });
+          const issuance = data?.issuance;
+          if (issuance?.ok === false) {
+            unissued.addFailures([{ id: cert.id, title: cert.title, student_name: cert.student_name, error: issuance.error }]);
+            toast.warning('Approved without a credential', cert.title);
+          } else {
+            toast.success('Approved and credential issued', cert.title);
+          }
+          void unissued.reload();
+        }
+        settle([cert.id]);
+      } catch (e) {
+        setError(`${cert.title} was not ${rejectReason === undefined ? 'approved' : 'rejected'}. ${messageOf(e)}`);
+        await resync();
+      }
+      setDialog(null);
+    });
+
+  const decideMany = (certs: PendingCertificate[], reason?: string) =>
+    run(async () => {
+      const rejecting = reason !== undefined;
+      const titles = new Map(certs.map((c) => [c.id, c.title]));
+      const named = (id: string, message: string): ResultItem => ({ id, title: titles.get(id) ?? id, error: message });
+      setFailures([]);
+      try {
+        const data = await callApi<BatchResponse>('/api/certificates/batch-approve', {
+          certificateIds: certs.map((c) => c.id),
+          status: rejecting ? 'rejected' : 'verified',
+          ...(rejecting ? { reason } : {}),
+        });
+        const failed = data.results.filter((r) => !r.ok).map((r) => named(r.id, r.error ?? 'No reason was given.'));
+        const missing = data.results.flatMap((r) => (r.issuance?.ok === false ? [named(r.id, r.issuance.error)] : []));
+        setFailures(failed);
+        unissued.addFailures(missing);
+        if (!rejecting) void unissued.reload();
+        settle(data.results.filter((r) => r.ok).map((r) => r.id));
+
+        const done = rejecting ? 'rejected' : 'approved';
+        if (failed.length === 0 && missing.length === 0) {
+          toast.success(`${plural(data.succeeded)} ${done}`, rejecting ? 'The students can see your reason.' : 'Their credentials were issued.');
+        } else {
+          toast.warning(`${data.succeeded} of ${plural(data.total)} ${done}`, 'See the list on this page.');
+        }
+        if (failed.length > 0) await resync();
+      } catch (e) {
+        setError(`The selected certificates were not processed. ${messageOf(e)}`);
+        await resync();
+      }
+      setDialog(null);
+    });
+
+  const retryIssue = (item: UnissuedCertificate) =>
+    run(async () => {
+      try {
+        await callApi('/api/certificates/issue', { certificateId: item.id });
+        unissued.markIssued(item.id);
+        void unissued.reload();
+        toast.success('Credential issued', item.title);
+      } catch (e) {
+        unissued.addFailures([{ ...item, error: messageOf(e) }]);
+        toast.error('Credential not issued', item.title);
+      }
+    });
 
   useEffect(() => {
-    fetchRows();
-    fetchAnalytics();
-  }, [fetchRows, fetchAnalytics]);
+    function onKey(e: KeyboardEvent) {
+      if (e.ctrlKey || e.metaKey || e.altKey || e.defaultPrevented) return;
+      if (busyRef.current || dialog || !open || isTyping(e.target)) return;
+      const key = e.key.toLowerCase();
+      if (key.startsWith('arrow') && e.target instanceof HTMLElement && e.target.closest('[data-own-arrows]')) return;
 
-  const onApprove = useCallback(async (certificateId: string) => {
-    setActioning(certificateId);
-    setError(null);
-    try {
-      // Approve and issue the credential in a single idempotent server call
-      const res = await fetch('/api/certificates/approve', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ certificateId, status: 'verified', issue: true }),
-      });
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.error || 'Approve failed');
-      if (json.data?.issuance && json.data.issuance.ok === false) {
-        throw new Error(json.data.issuance.error || 'Certificate approved but credential issuance failed');
+      const step = key === 'j' || key === 'arrowdown' ? 1 : key === 'k' || key === 'arrowup' ? -1 : 0;
+      if (step) {
+        e.preventDefault();
+        setOpenId(visible[Math.min(visible.length - 1, Math.max(0, index + step))].id);
+      } else if (!e.repeat && key === 'a') {
+        e.preventDefault();
+        void decide(open);
+      } else if (!e.repeat && key === 'r') {
+        // otherwise the letter is typed into the reason field that receives focus
+        e.preventDefault();
+        setDialog('reject');
       }
-
-      await fetchRows();
-    } catch (e: unknown) {
-      setError(e instanceof Error ? e.message : 'Unexpected error');
-    } finally {
-      setActioning(null);
     }
-  }, [fetchRows]);
-
-  const onReject = useCallback(async (certificateId: string) => {
-    setActioning(certificateId);
-    setError(null);
-    try {
-      const res = await fetch('/api/certificates/approve', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ certificateId, status: 'rejected' }),
-      });
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.error || 'Reject failed');
-      await fetchRows();
-    } catch (e: unknown) {
-      setError(e instanceof Error ? e.message : 'Unexpected error');
-    } finally {
-      setActioning(null);
-    }
-  }, [fetchRows]);
-
-  const toggleSelect = useCallback((certId: string) => {
-    setSelectedCerts(prev => {
-      const newSet = new Set(prev);
-      if (newSet.has(certId)) {
-        newSet.delete(certId);
-      } else {
-        newSet.add(certId);
-      }
-      return newSet;
-    });
-  }, []);
-
-  const getFilteredRows = useCallback(() => {
-    switch (filterStatus) {
-      case 'low_confidence':
-        return rows.filter(r => (r.confidence_score || 0) < 0.9);
-      case 'manual_review':
-        return rows.filter(r => !r.auto_approved);
-      default:
-        return rows;
-    }
-  }, [rows, filterStatus]);
-
-  const selectAll = useCallback(() => {
-    const filteredRows = getFilteredRows();
-    setSelectedCerts(new Set(filteredRows.map(r => r.id)));
-  }, [getFilteredRows]);
-
-  const clearSelection = useCallback(() => {
-    setSelectedCerts(new Set());
-  }, []);
-
-  const batchApprove = useCallback(async () => {
-    if (selectedCerts.size === 0) return;
-    
-    setBatchActioning(true);
-    setError(null);
-    try {
-      const certIds = Array.from(selectedCerts);
-      
-      const res = await fetch('/api/certificates/batch-approve', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ certificateIds: certIds, status: 'verified' }),
-      });
-      
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.error || 'Batch approval failed');
-      
-      const { succeeded = 0, failed = 0 } = json.data ?? {};
-      if (failed > 0) {
-        const msg = `${succeeded} approved, ${failed} failed`;
-        setError(msg);
-        toast.error('Batch Approval Partially Failed', msg);
-      } else {
-        toast.success('Batch Approved', `${succeeded} certificates approved successfully`);
-      }
-      await fetchRows();
-      await fetchAnalytics(); // Refresh analytics
-      setSelectedCerts(new Set());
-    } catch (e: unknown) {
-      const message = e instanceof Error ? e.message : 'Unexpected error';
-      setError(message);
-      toast.error('Batch Approval Failed', message);
-    } finally {
-      setBatchActioning(false);
-    }
-  }, [selectedCerts, fetchRows, fetchAnalytics]);
-
-  const batchReject = useCallback(async () => {
-    if (selectedCerts.size === 0) return;
-    
-    setBatchActioning(true);
-    setError(null);
-    try {
-      const certIds = Array.from(selectedCerts);
-      
-      const res = await fetch('/api/certificates/batch-approve', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ certificateIds: certIds, status: 'rejected' }),
-      });
-      
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.error || 'Batch rejection failed');
-      
-      const { succeeded = 0, failed = 0 } = json.data ?? {};
-      if (failed > 0) {
-        const msg = `${succeeded} rejected, ${failed} failed`;
-        setError(msg);
-        toast.error('Batch Rejection Partially Failed', msg);
-      } else {
-        toast.success('Batch Rejected', `${succeeded} certificates rejected`);
-      }
-      await fetchRows();
-      await fetchAnalytics(); // Refresh analytics
-      setSelectedCerts(new Set());
-    } catch (e: unknown) {
-      const message = e instanceof Error ? e.message : 'Unexpected error';
-      setError(message);
-      toast.error('Batch Rejection Failed', message);
-    } finally {
-      setBatchActioning(false);
-    }
-  }, [selectedCerts, fetchRows, fetchAnalytics]);
-
-  const getConfidenceColor = (score: number) => {
-    if (score >= 0.9) return 'text-emerald-400';
-    if (score >= 0.7) return 'text-yellow-400';
-    return 'text-red-400';
-  };
-
-  const getConfidenceBar = (score: number) => {
-    const percentage = Math.round(score * 100);
-    const color = score >= 0.9 ? 'bg-emerald-500' : score >= 0.7 ? 'bg-yellow-500' : 'bg-red-500';
-    return (
-      <div className="w-full bg-gray-700 rounded-full h-2">
-        <div 
-          className={`h-2 rounded-full ${color} transition-all duration-300`}
-          style={{ width: `${percentage}%` }}
-        />
-      </div>
-    );
-  };
-
-  const getVerificationMethod = (details: Record<string, unknown>) => {
-    const qrVerification = details?.qr_verification as Record<string, unknown> | undefined;
-    const logoMatch = details?.logo_match as Record<string, unknown> | undefined;
-    const templateMatch = details?.template_match as Record<string, unknown> | undefined;
-    
-    if (qrVerification?.verified) {
-      return { icon: <Shield className="w-3 h-3" />, text: 'QR Verified', color: 'text-emerald-400' };
-    }
-    if (typeof logoMatch?.score === 'number' && logoMatch.score > 0.8) {
-      return { icon: <Brain className="w-3 h-3" />, text: 'Logo Match', color: 'text-blue-400' };
-    }
-    if (typeof templateMatch?.score === 'number' && templateMatch.score > 0.6) {
-      return { icon: <Star className="w-3 h-3" />, text: 'Template Match', color: 'text-purple-400' };
-    }
-    return { icon: <AlertCircle className="w-3 h-3" />, text: 'Manual Review', color: 'text-gray-400' };
-  };
-
-  const content = useMemo(() => {
-    if (loading) {
-      return (
-        <div className="flex flex-col items-center justify-center py-12">
-          <div className="relative">
-            <div className="absolute inset-0 bg-gradient-to-r from-blue-500 to-emerald-500 rounded-full blur-xl opacity-50 animate-pulse"></div>
-            <div className="relative animate-spin rounded-full h-12 w-12 border-4 border-white/20 border-t-blue-400"></div>
-          </div>
-          <span className="mt-4 text-white/80 font-medium">Loading certificates...</span>
-        </div>
-      );
-    }
-    
-    if (error) {
-      return (
-        <div className="bg-gradient-to-br from-red-500/10 to-red-500/5 backdrop-blur-xl border border-red-500/30 text-red-300 rounded-2xl p-6 text-center">
-          <div className="w-12 h-12 bg-red-500/20 rounded-xl flex items-center justify-center mx-auto mb-3">
-            <AlertCircle className="w-6 h-6" />
-          </div>
-          <p className="font-semibold text-lg">{error}</p>
-        </div>
-      );
-    }
-    
-    const filteredRows = getFilteredRows();
-    
-    if (filteredRows.length === 0) {
-      return (
-        <div className="text-center py-12">
-          <div className="relative inline-block mb-6">
-            <div className="absolute inset-0 bg-gradient-to-r from-emerald-500 to-green-500 rounded-2xl blur-xl opacity-40"></div>
-            <div className="relative w-20 h-20 bg-gradient-to-br from-emerald-500/20 to-green-500/20 backdrop-blur-sm rounded-2xl border border-emerald-400/30 flex items-center justify-center mx-auto">
-              <CheckCircle className="w-10 h-10 text-emerald-300" />
-            </div>
-          </div>
-          <h3 className="text-2xl font-bold text-white mb-3">No certificates to review</h3>
-          <p className="text-white/70 max-w-md mx-auto">
-            {filterStatus === 'low_confidence' 
-              ? 'All certificates have high confidence scores and are auto-approved!'
-              : 'No certificates match the current filter criteria.'
-            }
-          </p>
-        </div>
-      );
-    }
-
-    return (
-      <div className="space-y-6">
-        {/* Batch Actions - Enhanced */}
-        {selectedCerts.size > 0 && (
-          <div className="bg-gradient-to-br from-blue-500/10 to-cyan-500/10 backdrop-blur-xl border border-blue-400/30 rounded-2xl p-5 shadow-lg shadow-blue-500/20 animate-in slide-in-from-top duration-300">
-            <div className="flex flex-wrap items-center justify-between gap-4">
-              <div className="flex items-center gap-3">
-                <div className="p-2 bg-blue-500/20 rounded-xl">
-                  <CheckSquare className="w-5 h-5 text-blue-300" />
-                </div>
-                <span className="text-blue-200 font-semibold text-lg">
-                  {selectedCerts.size} certificate{selectedCerts.size > 1 ? 's' : ''} selected
-                </span>
-              </div>
-              <div className="flex items-center gap-2">
-                <button
-                  onClick={batchApprove}
-                  disabled={batchActioning}
-                  className="group relative overflow-hidden bg-gradient-to-r from-emerald-600 to-green-600 hover:from-emerald-700 hover:to-green-700 text-white px-5 py-2.5 rounded-xl font-semibold transition-all disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-2 shadow-lg hover:shadow-emerald-500/50 hover:scale-105"
-                >
-                  <div className="absolute inset-0 -translate-x-full group-hover:translate-x-full transition-transform duration-1000 bg-gradient-to-r from-transparent via-white/20 to-transparent" />
-                  <CheckCircle className="w-4 h-4 relative z-10" />
-                  <span className="relative z-10">Approve All</span>
-                </button>
-                <button
-                  onClick={batchReject}
-                  disabled={batchActioning}
-                  className="group relative overflow-hidden bg-gradient-to-r from-red-600 to-rose-600 hover:from-red-700 hover:to-rose-700 text-white px-5 py-2.5 rounded-xl font-semibold transition-all disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-2 shadow-lg hover:shadow-red-500/50 hover:scale-105"
-                >
-                  <div className="absolute inset-0 -translate-x-full group-hover:translate-x-full transition-transform duration-1000 bg-gradient-to-r from-transparent via-white/20 to-transparent" />
-                  <XCircle className="w-4 h-4 relative z-10" />
-                  <span className="relative z-10">Reject All</span>
-                </button>
-                <button
-                  onClick={clearSelection}
-                  className="bg-gradient-to-br from-white/10 to-white/5 hover:from-white/15 hover:to-white/10 border border-white/10 hover:border-white/20 text-white px-4 py-2.5 rounded-xl font-medium transition-all backdrop-blur-xl"
-                >
-                  Clear
-                </button>
-              </div>
-            </div>
-          </div>
-        )}
-
-        {/* Certificates Grid */}
-        <div className="grid gap-4">
-          {filteredRows.map(cert => {
-            const confScore = cert.confidence_score || 0;
-            const verificationMethod = getVerificationMethod(cert.verification_details || {});
-            const isSelected = selectedCerts.has(cert.id);
-            
-            return (
-              <div key={cert.id} className={`bg-gradient-to-br backdrop-blur-2xl border rounded-2xl p-6 transition-all duration-300 hover:scale-[1.01] ${
-                isSelected 
-                  ? 'from-blue-500/15 to-cyan-500/15 border-blue-400/50 shadow-lg shadow-blue-500/20' 
-                  : 'from-white/10 to-white/5 border-white/10 hover:border-white/20'
-              }`}>
-                <div className="flex items-start gap-4">
-                  {/* Selection Checkbox */}
-                  <button
-                    onClick={() => toggleSelect(cert.id)}
-                    className="mt-1 p-1 hover:bg-white/10 rounded-lg transition-colors"
-                  >
-                    {isSelected ? (
-                      <CheckSquare className="w-5 h-5 text-blue-400" />
-                    ) : (
-                      <Square className="w-5 h-5 text-white/40" />
-                    )}
-                  </button>
-                  
-                  {/* Certificate Info */}
-                  <div className="flex-1">
-                    <div className="flex items-start justify-between mb-4">
-                      <div className="flex-1">
-                        <h3 className="text-xl font-semibold text-white mb-2">{cert.title}</h3>
-                        <p className="text-white/70 mb-1">{cert.institution}</p>
-                        <p className="text-white/50 text-sm mb-2">
-                          Student: {cert.student_id} • Issued: {new Date(cert.date_issued).toLocaleDateString()}
-                        </p>
-                        {cert.description && (
-                          <p className="text-white/60 text-sm">{cert.description}</p>
-                        )}
-                      </div>
-                      
-                      {/* Actions */}
-                      <div className="flex items-center gap-2">
-                        {cert.file_url && (
-                          <CertificateFileLink
-                            certificateId={cert.id}
-                            className="p-2 bg-white/10 hover:bg-white/20 rounded-lg transition-colors"
-                            title="View Certificate"
-                          >
-                            <Eye className="w-4 h-4 text-white" />
-                          </CertificateFileLink>
-                        )}
-                      </div>
-                    </div>
-                    
-                    {/* Confidence Score */}
-                    <div className="mb-4">
-                      <div className="flex items-center justify-between mb-2">
-                        <span className="text-white/70 text-sm">Confidence Score</span>
-                        <span className={`text-sm font-semibold ${getConfidenceColor(confScore)}`}>
-                          {Math.round(confScore * 100)}%
-                        </span>
-                      </div>
-                      {getConfidenceBar(confScore)}
-                    </div>
-                    
-                    {/* Verification Details */}
-                    <div className="flex items-center justify-between mb-4">
-                      <div className="flex items-center gap-2">
-                        <div className={`flex items-center gap-1 ${verificationMethod.color}`}>
-                          {verificationMethod.icon}
-                          <span className="text-sm">{verificationMethod.text}</span>
-                        </div>
-                      </div>
-                      
-                      <div className="text-white/50 text-xs">
-                        {cert.auto_approved ? 'Auto-approved' : 'Requires review'}
-                      </div>
-                    </div>
-                    
-                    {/* Individual Actions - Enhanced */}
-                    <div className="flex items-center gap-2">
-                      <button 
-                        className="group relative overflow-hidden flex-1 bg-gradient-to-r from-emerald-600 to-green-600 hover:from-emerald-700 hover:to-green-700 text-white px-4 py-2.5 rounded-xl font-semibold transition-all disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-2 shadow-md hover:shadow-emerald-500/50 hover:scale-105"
-                        onClick={() => onApprove(cert.id)}
-                        disabled={actioning === cert.id}
-                      >
-                        <div className="absolute inset-0 -translate-x-full group-hover:translate-x-full transition-transform duration-1000 bg-gradient-to-r from-transparent via-white/20 to-transparent" />
-                        <CheckCircle className="w-4 h-4 relative z-10" />
-                        <span className="relative z-10">Approve + Issue</span>
-                      </button>
-                      <button 
-                        className="group relative overflow-hidden flex-1 bg-gradient-to-r from-red-600 to-rose-600 hover:from-red-700 hover:to-rose-700 text-white px-4 py-2.5 rounded-xl font-semibold transition-all disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-2 shadow-md hover:shadow-red-500/50 hover:scale-105"
-                        onClick={() => onReject(cert.id)}
-                        disabled={actioning === cert.id}
-                      >
-                        <div className="absolute inset-0 -translate-x-full group-hover:translate-x-full transition-transform duration-1000 bg-gradient-to-r from-transparent via-white/20 to-transparent" />
-                        <XCircle className="w-4 h-4 relative z-10" />
-                        <span className="relative z-10">Reject</span>
-                      </button>
-                    </div>
-                  </div>
-                </div>
-              </div>
-            );
-          })}
-        </div>
-      </div>
-    );
-  }, [loading, error, getFilteredRows, selectedCerts, batchApprove, batchReject, clearSelection, toggleSelect, onApprove, onReject, actioning, batchActioning, filterStatus]);
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  });
 
   return (
-    <div className="min-h-screen bg-gradient-to-br from-slate-950 via-blue-950 to-slate-900 relative overflow-hidden">
-      {/* Animated Background Elements */}
-      <div className="absolute inset-0 overflow-hidden pointer-events-none">
-        {/* Floating particles */}
-        <div className="absolute top-[10%] left-[5%] w-2 h-2 bg-blue-400/30 rounded-full blur-sm animate-float" style={{ animationDuration: '4s' }}></div>
-        <div className="absolute top-[20%] right-[10%] w-2 h-2 bg-emerald-400/30 rounded-full blur-sm animate-float" style={{ animationDuration: '5s', animationDelay: '0.5s' }}></div>
-        <div className="absolute top-[60%] left-[15%] w-2 h-2 bg-cyan-400/30 rounded-full blur-sm animate-float" style={{ animationDuration: '3.5s', animationDelay: '1s' }}></div>
-        <div className="absolute bottom-[15%] right-[20%] w-2 h-2 bg-blue-400/30 rounded-full blur-sm animate-float" style={{ animationDuration: '4.5s', animationDelay: '0.3s' }}></div>
-        <div className="absolute bottom-[30%] left-[25%] w-2 h-2 bg-emerald-400/30 rounded-full blur-sm animate-float" style={{ animationDuration: '5s', animationDelay: '0.7s' }}></div>
-        
-        {/* Gradient orbs */}
-        <div className="absolute top-0 right-0 w-96 h-96 bg-gradient-to-br from-blue-500/20 to-purple-500/20 rounded-full blur-3xl animate-pulse" style={{ animationDuration: '8s' }}></div>
-        <div className="absolute bottom-0 left-0 w-96 h-96 bg-gradient-to-tr from-emerald-500/20 to-blue-500/20 rounded-full blur-3xl animate-pulse" style={{ animationDuration: '10s', animationDelay: '2s' }}></div>
-        
-        {/* Grid overlay */}
-        <div className="absolute inset-0 bg-[url('/grid.svg')] bg-center [mask-image:radial-gradient(white,transparent_85%)] opacity-10"></div>
-      </div>
+    <AppShell
+      role="faculty"
+      title="Review certificates"
+      description="Compare each original with the fields beside it. Approving signs those fields as a credential anyone can check."
+      actions={
+        <button type="button" className="cs-btn cs-btn-quiet" onClick={() => void resync()} disabled={loading || busy}>
+          {loading && rows ? 'Refreshing' : 'Refresh queue'}
+        </button>
+      }
+    >
+      {loadError && (
+        <p role="alert" className="cs-note cs-note-bad mb-6">
+          The queue could not be loaded. {loadError} Use Refresh queue to try again.
+        </p>
+      )}
+      {error && (
+        <p role="alert" className="cs-note cs-note-bad mb-6">
+          {error}
+        </p>
+      )}
+      {unissued.loadError && (
+        <p role="alert" className="cs-note cs-note-bad mb-6">
+          Approved certificates that still need a credential could not be loaded. {unissued.loadError} Use Refresh queue to try again.
+        </p>
+      )}
+      <MissingCredentials items={unissued.items} total={unissued.total} busy={busy} onRetry={(item) => void retryIssue(item)} />
+      <FailedDecisions items={failures} onDismiss={() => setFailures([])} />
 
-      <div className="relative z-10 max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
-        {/* Header with enhanced design */}
-        <div className="mb-8">
-          <div className="flex items-center justify-between mb-6">
-            <div className="flex items-center gap-4">
-              <div className="relative group">
-                <div className="absolute inset-0 bg-gradient-to-r from-blue-500 to-emerald-500 rounded-2xl blur-xl opacity-50 group-hover:opacity-75 transition-opacity duration-500" />
-                <div className="relative p-4 bg-gradient-to-br from-blue-500/20 to-emerald-500/20 backdrop-blur-sm rounded-2xl border border-white/10 group-hover:scale-110 transition-transform duration-300">
-                  <Users className="w-10 h-10 text-blue-300 drop-shadow-lg" />
-                </div>
-              </div>
-              <div>
-                <h1 className="text-xl sm:text-2xl md:text-3xl lg:text-4xl font-extrabold bg-gradient-to-r from-blue-400 via-emerald-400 to-blue-400 bg-clip-text text-transparent animate-gradient leading-tight">
-                  Faculty Dashboard
-                </h1>
-                <p className="text-white/80 text-xs sm:text-sm md:text-base lg:text-lg mt-1 font-medium">
-                  Review and approve certificate submissions
-                  <span className="text-emerald-300"> with AI assistance</span>
-                </p>
-              </div>
-            </div>
-            
-            <div className="flex items-center gap-3">
-              <LogoutButton variant="danger" />
-            </div>
-          </div>
-          
-          {/* Filters and Actions - Enhanced */}
-          <div className="flex flex-wrap items-center justify-between gap-4 mb-6">
-            <div className="flex items-center gap-3">
-              <button
-                onClick={() => setShowFilters(!showFilters)}
-                className="group relative overflow-hidden flex items-center gap-2 bg-gradient-to-br from-white/10 to-white/5 hover:from-white/15 hover:to-white/10 border border-white/10 hover:border-white/20 text-white px-4 py-2.5 rounded-xl font-medium transition-all backdrop-blur-xl"
-              >
-                <Filter className="w-4 h-4" />
-                Filters
-              </button>
-              
-              {showFilters && (
-                <div className="flex items-center gap-2 animate-in slide-in-from-left duration-300">
-                  <select
-                    value={filterStatus}
-                    onChange={(e) => setFilterStatus(e.target.value as 'all' | 'low_confidence' | 'manual_review')}
-                    className="bg-gradient-to-br from-white/10 to-white/5 backdrop-blur-xl border border-white/20 text-white px-4 py-2.5 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-400/50 focus:border-blue-400/30 font-medium transition-all"
-                  >
-                    <option value="all" className="bg-slate-900">All Certificates</option>
-                    <option value="low_confidence" className="bg-slate-900">Low Confidence (&lt; 90%)</option>
-                    <option value="manual_review" className="bg-slate-900">Manual Review Required</option>
-                  </select>
-                </div>
-              )}
-            </div>
-            
-            <div className="flex items-center gap-2">
-              <button
-                onClick={selectAll}
-                className="group relative overflow-hidden bg-gradient-to-r from-blue-600 to-emerald-600 hover:from-blue-700 hover:to-emerald-700 text-white px-4 py-2.5 rounded-xl font-semibold transition-all flex items-center gap-2 shadow-lg hover:shadow-blue-500/50 hover:scale-105"
-              >
-                <div className="absolute inset-0 -translate-x-full group-hover:translate-x-full transition-transform duration-1000 bg-gradient-to-r from-transparent via-white/20 to-transparent" />
-                <CheckSquare className="w-4 h-4 relative z-10" />
-                <span className="relative z-10">Select All</span>
-              </button>
-              <button
-                onClick={clearSelection}
-                className="bg-gradient-to-br from-white/10 to-white/5 hover:from-white/15 hover:to-white/10 border border-white/10 hover:border-white/20 text-white px-4 py-2.5 rounded-xl font-medium transition-all backdrop-blur-xl"
-              >
-                Clear
-              </button>
-              <a
-                href="/faculty/history"
-                className="bg-gradient-to-br from-white/10 to-white/5 hover:from-white/15 hover:to-white/10 border border-white/10 hover:border-white/20 text-white px-4 py-2.5 rounded-xl font-medium transition-all backdrop-blur-xl inline-flex items-center gap-2"
-              >
-                <Clock className="w-4 h-4" />
-                History
-              </a>
-            </div>
-          </div>
-          
-          {/* Summary Stats - Enhanced */}
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-4 mb-6">
-            <div className="bg-gradient-to-br from-white/10 to-white/5 backdrop-blur-2xl border border-white/10 rounded-2xl p-5 hover:border-red-400/30 transition-all group">
-              <div className="flex items-center gap-4">
-                <div className="relative">
-                  <div className="absolute inset-0 bg-gradient-to-r from-red-500 to-orange-500 rounded-xl blur-lg opacity-40 group-hover:opacity-60 transition-opacity" />
-                  <div className="relative p-3 bg-gradient-to-r from-red-500/20 to-orange-500/20 rounded-xl">
-                    <AlertCircle className="w-6 h-6 text-red-400" />
-                  </div>
-                </div>
-                <div>
-                  <p className="text-white/60 text-sm font-medium">Low Confidence</p>
-                  <p className="text-3xl font-bold text-white">
-                    {rows.filter(r => (r.confidence_score || 0) < 0.7).length}
-                  </p>
-                </div>
-              </div>
-            </div>
-            
-            <div className="bg-gradient-to-br from-white/10 to-white/5 backdrop-blur-2xl border border-white/10 rounded-2xl p-5 hover:border-emerald-400/30 transition-all group">
-              <div className="flex items-center gap-4">
-                <div className="relative">
-                  <div className="absolute inset-0 bg-gradient-to-r from-emerald-500 to-green-500 rounded-xl blur-lg opacity-40 group-hover:opacity-60 transition-opacity" />
-                  <div className="relative p-3 bg-gradient-to-r from-emerald-500/20 to-green-500/20 rounded-xl">
-                    <Zap className="w-6 h-6 text-emerald-400" />
-                  </div>
-                </div>
-                <div>
-                  <p className="text-white/60 text-sm font-medium">Auto-Approved</p>
-                  <p className="text-3xl font-bold text-white">
-                    {rows.filter(r => r.auto_approved).length}
-                  </p>
-                </div>
-              </div>
-            </div>
-            
-            <div className="bg-gradient-to-br from-white/10 to-white/5 backdrop-blur-2xl border border-white/10 rounded-2xl p-5 hover:border-cyan-400/30 transition-all group">
-              <div className="flex items-center gap-4">
-                <div className="relative">
-                  <div className="absolute inset-0 bg-gradient-to-r from-cyan-500 to-blue-500 rounded-xl blur-lg opacity-40 group-hover:opacity-60 transition-opacity" />
-                  <div className="relative p-3 bg-gradient-to-r from-cyan-500/20 to-blue-500/20 rounded-xl">
-                    <Clock className="w-6 h-6 text-cyan-400" />
-                  </div>
-                </div>
-                <div>
-                  <p className="text-white/60 text-sm font-medium">Pending Review</p>
-                  <p className="text-3xl font-bold text-white">
-                    {rows.length}
-                  </p>
-                </div>
-              </div>
-            </div>
-          </div>
+      {!rows && loading && <p role="status" className="cs-muted">Loading the queue</p>}
 
-          {/* Analytics Section */}
-          <div className="mb-6">
-            <div className="flex items-center justify-between mb-4">
-              <h2 className="text-2xl font-semibold text-white">Analytics Dashboard</h2>
-              <div className="flex items-center gap-2">
-                <button
-                  onClick={fetchAnalytics}
-                  disabled={analyticsLoading}
-                  className="bg-gradient-to-r from-blue-500 to-emerald-500 hover:from-blue-600 hover:to-emerald-600 text-white px-4 py-2 rounded-lg font-medium transition-colors disabled:opacity-50 flex items-center gap-2 shadow-lg hover:shadow-blue-500/25"
-                >
-                  <RefreshCw className={`w-4 h-4 ${analyticsLoading ? 'animate-spin' : ''}`} />
-                  Refresh
+      {rows?.length === 0 && (
+        <div className="cs-sheet p-6">
+          <h2 className="cs-h2">Nothing is waiting for review</h2>
+          <p className="cs-muted mt-1">New uploads from your students appear here. Past decisions are under History.</p>
+        </div>
+      )}
+
+      {rows && rows.length > 0 && (
+        <>
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+            <label className="flex min-h-11 cursor-pointer items-center gap-2.5">
+              <input
+                type="checkbox"
+                className="size-4 accent-action"
+                checked={lowOnly}
+                disabled={busy}
+                onChange={(e) => setLowOnly(e.target.checked)}
+              />
+              Only where Gemini&apos;s confidence is under 90% or not given
+            </label>
+            {checkedRows.length > 0 && (
+              <div className="flex flex-wrap items-center gap-2" role="group" aria-label="Selected certificates">
+                <span className="font-semibold">{checkedRows.length} selected</span>
+                <button type="button" className="cs-btn cs-btn-quiet cs-btn-small" disabled={busy} onClick={() => setDialog('approve-many')}>
+                  Approve selected
                 </button>
-                <button
-                  onClick={() => setShowAnalytics(!showAnalytics)}
-                  className="bg-white/10 hover:bg-white/20 text-white px-4 py-2 rounded-lg font-medium transition-colors flex items-center gap-2"
-                >
-                  <BarChart3 className="w-4 h-4" />
-                  {showAnalytics ? 'Hide' : 'Show'} Analytics
+                <button type="button" className="cs-btn cs-btn-danger cs-btn-small" disabled={busy} onClick={() => setDialog('reject-many')}>
+                  Reject selected
                 </button>
-              </div>
-            </div>
-
-            {showAnalytics && analytics && (
-              <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-                {/* Auto-Approval Rate */}
-                <div className="bg-white/5 backdrop-blur-xl border border-white/10 rounded-2xl p-6">
-                  <div className="flex items-center gap-3 mb-4">
-                    <div className="p-2 bg-green-500/20 rounded-lg">
-                      <TrendingUp className="w-5 h-5 text-green-400" />
-                    </div>
-                    <h3 className="text-lg font-semibold text-white">Auto-Approval Rate</h3>
-                  </div>
-                  <div className="text-3xl font-bold text-white mb-2">
-                    {analytics.overview.autoApprovalRate}%
-                  </div>
-                  <div className="w-full bg-gray-700 rounded-full h-3">
-                    <div 
-                      className="bg-gradient-to-r from-green-500 to-emerald-500 h-3 rounded-full transition-all duration-500"
-                      style={{ width: `${analytics.overview.autoApprovalRate}%` }}
-                    />
-                  </div>
-                  <p className="text-white/60 text-sm mt-2">
-                    {analytics.overview.autoApproved} of {analytics.overview.totalCertificates} certificates auto-approved
-                  </p>
-                </div>
-
-                {/* Average Confidence */}
-                <div className="bg-white/5 backdrop-blur-xl border border-white/10 rounded-2xl p-6">
-                  <div className="flex items-center gap-3 mb-4">
-                    <div className="p-2 bg-blue-500/20 rounded-lg">
-                      <Target className="w-5 h-5 text-blue-400" />
-                    </div>
-                    <h3 className="text-lg font-semibold text-white">Average Confidence</h3>
-                  </div>
-                  <div className="text-3xl font-bold text-white mb-2">
-                    {analytics.overview.averageConfidence == null ? 'N/A' : `${Math.round(analytics.overview.averageConfidence * 100)}%`}
-                  </div>
-                  <div className="w-full bg-gray-700 rounded-full h-3">
-                    <div 
-                      className="bg-gradient-to-r from-blue-500 to-cyan-500 h-3 rounded-full transition-all duration-500"
-                      style={{ width: `${(analytics.overview.averageConfidence ?? 0) * 100}%` }}
-                    />
-                  </div>
-                  <p className="text-white/60 text-sm mt-2">
-                    Based on {analytics.overview.totalCertificates} certificates
-                  </p>
-                </div>
-
-                {/* Confidence Distribution */}
-                <div className="bg-white/5 backdrop-blur-xl border border-white/10 rounded-2xl p-6">
-                  <h3 className="text-lg font-semibold text-white mb-4">Confidence Distribution</h3>
-                  <div className="space-y-3">
-                    <div className="flex items-center justify-between">
-                      <span className="text-white/70 text-sm">High (≥90%)</span>
-                      <span className="text-emerald-400 font-semibold">{analytics.confidenceDistribution.high}</span>
-                    </div>
-                    <div className="flex items-center justify-between">
-                      <span className="text-white/70 text-sm">Medium (70-89%)</span>
-                      <span className="text-yellow-400 font-semibold">{analytics.confidenceDistribution.medium}</span>
-                    </div>
-                    <div className="flex items-center justify-between">
-                      <span className="text-white/70 text-sm">Low (&lt;70%)</span>
-                      <span className="text-red-400 font-semibold">{analytics.confidenceDistribution.low}</span>
-                    </div>
-                  </div>
-                </div>
-
-                {/* Top Institutions */}
-                <div className="bg-white/5 backdrop-blur-xl border border-white/10 rounded-2xl p-6">
-                  <h3 className="text-lg font-semibold text-white mb-4">Top Institutions</h3>
-                  <div className="space-y-2">
-                    {analytics.topInstitutions.map((inst) => (
-                      <div key={inst.institution} className="flex items-center justify-between">
-                        <span className="text-white/70 text-sm truncate">{inst.institution}</span>
-                        <span className="text-white font-semibold">{inst.count}</span>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-
-                {/* OCR Extraction Quality Metrics */}
-                {analytics.ocrMetrics && (
-                  <div className="bg-gradient-to-br from-purple-500/10 to-pink-500/10 backdrop-blur-xl border border-purple-500/20 rounded-2xl p-6 lg:col-span-2">
-                    <div className="flex items-center gap-3 mb-6">
-                      <div className="p-2 bg-purple-500/20 rounded-lg">
-                        <Brain className="w-5 h-5 text-purple-400" />
-                      </div>
-                      <div>
-                        <h3 className="text-lg font-semibold text-white">OCR Extraction Quality</h3>
-                        <p className="text-white/60 text-sm">AI-powered document analysis metrics</p>
-                      </div>
-                    </div>
-
-                    <div className="grid grid-cols-2 md:grid-cols-4 gap-4 mb-6">
-                      <div className="bg-white/5 rounded-xl p-4">
-                        <p className="text-white/60 text-xs mb-1">Total Extractions</p>
-                        <p className="text-2xl font-bold text-white">{analytics.ocrMetrics.totalExtractions}</p>
-                      </div>
-                      <div className="bg-white/5 rounded-xl p-4">
-                        <p className="text-white/60 text-xs mb-1">Success Rate</p>
-                        <p className="text-2xl font-bold text-emerald-400">{analytics.ocrMetrics.successRate}%</p>
-                      </div>
-                      <div className="bg-white/5 rounded-xl p-4">
-                        <p className="text-white/60 text-xs mb-1">Avg Score</p>
-                        <p className="text-2xl font-bold text-blue-400">{Math.round(analytics.ocrMetrics.averageScore * 100)}%</p>
-                      </div>
-                      <div className="bg-white/5 rounded-xl p-4">
-                        <p className="text-white/60 text-xs mb-1">High Quality</p>
-                        <p className="text-2xl font-bold text-purple-400">{analytics.ocrMetrics.highQuality}</p>
-                      </div>
-                    </div>
-
-                    <div className="space-y-3">
-                      <div>
-                        <div className="flex items-center justify-between mb-2">
-                          <span className="text-white/70 text-sm">High Quality (≥90%)</span>
-                          <span className="text-emerald-400 font-semibold">{analytics.ocrMetrics.highQuality} extractions</span>
-                        </div>
-                        <div className="w-full bg-gray-700 rounded-full h-2">
-                          <div 
-                            className="bg-gradient-to-r from-emerald-500 to-green-500 h-2 rounded-full"
-                            style={{ width: `${(analytics.ocrMetrics.highQuality / analytics.ocrMetrics.totalExtractions) * 100}%` }}
-                          />
-                        </div>
-                      </div>
-                      <div>
-                        <div className="flex items-center justify-between mb-2">
-                          <span className="text-white/70 text-sm">Medium Quality (70-89%)</span>
-                          <span className="text-yellow-400 font-semibold">{analytics.ocrMetrics.mediumQuality} extractions</span>
-                        </div>
-                        <div className="w-full bg-gray-700 rounded-full h-2">
-                          <div 
-                            className="bg-gradient-to-r from-yellow-500 to-orange-500 h-2 rounded-full"
-                            style={{ width: `${(analytics.ocrMetrics.mediumQuality / analytics.ocrMetrics.totalExtractions) * 100}%` }}
-                          />
-                        </div>
-                      </div>
-                      <div>
-                        <div className="flex items-center justify-between mb-2">
-                          <span className="text-white/70 text-sm">Low Quality (&lt;70%)</span>
-                          <span className="text-red-400 font-semibold">{analytics.ocrMetrics.lowQuality} extractions</span>
-                        </div>
-                        <div className="w-full bg-gray-700 rounded-full h-2">
-                          <div 
-                            className="bg-gradient-to-r from-red-500 to-pink-500 h-2 rounded-full"
-                            style={{ width: `${(analytics.ocrMetrics.lowQuality / analytics.ocrMetrics.totalExtractions) * 100}%` }}
-                          />
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-                )}
-
-                {/* Confidence Percentiles */}
-                {analytics.confidencePercentiles && (
-                  <div className="bg-white/5 backdrop-blur-xl border border-white/10 rounded-2xl p-6">
-                    <div className="flex items-center gap-3 mb-4">
-                      <div className="p-2 bg-cyan-500/20 rounded-lg">
-                        <Activity className="w-5 h-5 text-cyan-400" />
-                      </div>
-                      <h3 className="text-lg font-semibold text-white">Score Percentiles</h3>
-                    </div>
-                    <div className="space-y-3">
-                      <div className="flex items-center justify-between">
-                        <span className="text-white/70 text-sm">25th Percentile</span>
-                        <span className="text-white font-semibold">{Math.round(analytics.confidencePercentiles.p25 * 100)}%</span>
-                      </div>
-                      <div className="flex items-center justify-between">
-                        <span className="text-white/70 text-sm">50th Percentile (Median)</span>
-                        <span className="text-cyan-400 font-semibold">{Math.round(analytics.confidencePercentiles.p50 * 100)}%</span>
-                      </div>
-                      <div className="flex items-center justify-between">
-                        <span className="text-white/70 text-sm">75th Percentile</span>
-                        <span className="text-white font-semibold">{Math.round(analytics.confidencePercentiles.p75 * 100)}%</span>
-                      </div>
-                      <div className="flex items-center justify-between">
-                        <span className="text-white/70 text-sm">90th Percentile</span>
-                        <span className="text-emerald-400 font-semibold">{Math.round(analytics.confidencePercentiles.p90 * 100)}%</span>
-                      </div>
-                    </div>
-                  </div>
-                )}
+                <button type="button" className="cs-btn cs-btn-quiet cs-btn-small" disabled={busy} onClick={() => setChecked(new Set())}>
+                  Clear selection
+                </button>
               </div>
             )}
           </div>
-        </div>
-        
-        {content}
-      </div>
-    </div>
+
+          {!open ? (
+            <p className="cs-sheet p-6">No waiting certificate matches this filter. Clear it to see all {rows.length}.</p>
+          ) : (
+            <div className="grid items-start gap-5 lg:grid-cols-[17rem_minmax(0,1fr)]">
+              <ReviewQueue
+                certificates={visible}
+                openId={open.id}
+                checked={checked}
+                disabled={busy}
+                onCheck={(ids) => setChecked(new Set(ids))}
+                onOpen={(id) => {
+                  setOpenId(id);
+                  if (window.innerWidth < 1024) detailRef.current?.scrollIntoView?.({ block: 'start' });
+                }}
+              />
+
+              <section ref={detailRef} aria-label="Open certificate" className="cs-sheet p-4 sm:p-6">
+                <p aria-live="polite" className="cs-muted text-sm">
+                  {index + 1} of {visible.length} waiting<span className="sr-only">: {open.title}</span>
+                </p>
+                <div className="mt-1 flex flex-wrap items-start justify-between gap-3">
+                  <h2 className="cs-h2 min-w-0 break-words">{open.title}</h2>
+                  <CertificateFileLink certificateId={open.id} className="cs-link cursor-pointer">
+                    Open original in a new tab
+                  </CertificateFileLink>
+                </div>
+
+                <div className="mt-4 grid gap-6 md:grid-cols-[minmax(0,1fr)_17rem]">
+                  <DocumentPreview key={open.id} certificateId={open.id} title={open.title} />
+                  <CertificateFields cert={open} />
+                </div>
+
+                <div className="mt-6 flex flex-wrap items-center gap-2 border-t border-rule pt-5">
+                  <button type="button" className="cs-btn cs-btn-primary" disabled={busy} onClick={() => void decide(open)}>
+                    {busy ? 'Saving' : 'Approve and issue credential'}
+                  </button>
+                  <button type="button" className="cs-btn cs-btn-danger" disabled={busy} onClick={() => setDialog('reject')}>
+                    Reject
+                  </button>
+                </div>
+                {open.name_check && (
+                  <p className="mt-3 text-sm">
+                    Approving binds the name {open.student_name} to the credential. Employers can check a typed name against it; the name itself is not shown.
+                  </p>
+                )}
+                <p className="cs-muted mt-3 text-sm">
+                  Keys: <Key>J</Key> or <Key>↓</Key> next, <Key>K</Key> or <Key>↑</Key> previous, <Key>A</Key> approve, <Key>R</Key> reject.
+                  They act on the open certificate, not on the selected ones.
+                </p>
+              </section>
+            </div>
+          )}
+        </>
+      )}
+
+      <FacultyFigures />
+
+      <ReasonDialog
+        open={dialog === 'reject' && open !== null}
+        title="Reject this certificate"
+        label="Reason"
+        submitLabel="Reject"
+        busyLabel="Rejecting"
+        busy={busy}
+        onClose={() => setDialog(null)}
+        onSubmit={(reason) => open && void decide(open, reason)}
+      >
+        <p className="font-semibold">{open?.title}</p>
+        <p className="cs-muted">The student sees this reason, so say what is wrong and what to upload instead.</p>
+      </ReasonDialog>
+      <ReasonDialog
+        open={dialog === 'reject-many'}
+        title={`Reject ${plural(checkedRows.length)}`}
+        label="Reason for all of them"
+        submitLabel={`Reject ${plural(checkedRows.length)}`}
+        busyLabel="Rejecting"
+        busy={busy}
+        onClose={() => setDialog(null)}
+        onSubmit={(reason) => void decideMany(checkedRows, reason)}
+      >
+        <p className="cs-muted">Every student concerned sees this same reason.</p>
+      </ReasonDialog>
+      <Dialog
+        open={dialog === 'approve-many'}
+        title={`Approve ${plural(checkedRows.length)}`}
+        onClose={() => !busy && setDialog(null)}
+        footer={
+          <>
+            <button type="button" className="cs-btn cs-btn-quiet" disabled={busy} onClick={() => setDialog(null)}>
+              Cancel
+            </button>
+            <button type="button" className="cs-btn cs-btn-primary" disabled={busy} onClick={() => void decideMany(checkedRows)}>
+              {busy ? 'Approving' : 'Approve and issue credentials'}
+            </button>
+          </>
+        }
+      >
+        <p>A signed credential is issued for each one. Approve only certificates whose original you have checked.</p>
+        {mismatched.length > 0 && (
+          <p role="alert" className="cs-note cs-note-bad mt-3">
+            {mismatched.length === 1 ? 'One of them seems' : `${mismatched.length} of them seem`} to name someone other than the
+            student who uploaded it. Open the original first.
+          </p>
+        )}
+        <ul className="mt-3 max-h-60 list-disc overflow-y-auto pl-5">
+          {checkedRows.map((c) => (
+            <li key={c.id} className="break-words">
+              {c.title}
+              {mismatched.includes(c) && (
+                <span className="block text-sm font-semibold text-refused">
+                  Names {c.certificate_name?.name}, uploaded by {c.student_name}
+                </span>
+              )}
+            </li>
+          ))}
+        </ul>
+      </Dialog>
+    </AppShell>
   );
 }
 
-
+function Key({ children }: { children: string }) {
+  return <kbd className="rounded-[3px] border border-rule bg-paper px-1.5 font-sans text-xs font-semibold text-ink">{children}</kbd>;
+}

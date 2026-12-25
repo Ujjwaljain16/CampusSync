@@ -98,5 +98,4 @@ All merged and deployed (PR #28 and later). Status for each: **Fixed in code and
 - Rate limiting is global only on the endpoints listed in [RATE-LIMITING.md](RATE-LIMITING.md); the rest is per instance.
 - Next.js major-version upgrade (the dependency-audit gate lists the accepted advisories with reasons and review dates in `my-app/audit-allowlist.json`).
 - Real end-to-end tests: a browser pass against the live site and an automated suite against a Supabase test project.
-- Pending invitations: invited users get `pending` roles and nothing activates them on acceptance yet.
 - Dependency clean-up (`critters`, `msw`, `happy-dom`, …).

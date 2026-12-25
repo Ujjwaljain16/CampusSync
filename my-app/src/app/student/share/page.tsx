@@ -1,7 +1,9 @@
 'use client';
 
 import { useCallback, useEffect, useId, useState } from 'react';
-import Link from 'next/link';
+import { AppShell } from '@/components/app';
+import { CopyField } from '@/components/features/student/CopyField';
+import { formatDate } from '@/components/features/student/format';
 import { apiFetchJson, ApiError } from '@/lib/apiClient';
 import { generateHolderKey, present } from '@/lib/sdjwt';
 
@@ -58,7 +60,6 @@ export default function StudentSharePage() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<ShareResult | null>(null);
-  const [copied, setCopied] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -85,7 +86,6 @@ export default function StudentSharePage() {
   async function createLink() {
     setError(null);
     setResult(null);
-    setCopied(false);
     if (!selected) {
       setError('Choose a certificate first.');
       return;
@@ -122,187 +122,160 @@ export default function StudentSharePage() {
     }
   }
 
-  async function copy() {
-    if (!result) return;
-    try {
-      await navigator.clipboard.writeText(result.url);
-      setCopied(true);
-    } catch {
-      setCopied(false);
-      setError('Copy failed. Select the link text and copy it manually.');
-    }
-  }
+  const labelOf = (name: string) => CLAIM_OPTIONS.find((c) => c.name === name)?.label ?? name;
 
   return (
-    <main className="mx-auto max-w-2xl px-4 py-8">
-      <p className="text-sm">
-        <Link href="/student/dashboard" className="underline">
-          &larr; Back to dashboard
-        </Link>
-      </p>
-      <h1 className="mt-2 text-2xl font-semibold">Share a credential</h1>
-      <p className="mt-2 text-sm text-gray-600">
-        Choose exactly which facts a recipient can see. Anything you leave unticked stays hidden: it is not included in
-        the link at all, so the recipient cannot recover it. The recipient can check that the issuer signed what you
-        reveal.
-      </p>
-
-      <div role="alert" aria-live="assertive" className="mt-4 min-h-6 text-sm text-red-700">
-        {error}
-      </div>
-
-      {loading ? (
-        <p className="mt-6 text-sm text-gray-600">Loading&hellip;</p>
-      ) : certs.length === 0 ? (
-        <p className="mt-6 text-sm text-gray-600">You have no verified certificates to share yet.</p>
-      ) : (
-        <form
-          className="mt-4 space-y-6"
-          onSubmit={(e) => {
-            e.preventDefault();
-            void createLink();
-          }}
-        >
-          <div>
-            <label htmlFor={`${baseId}-cert`} className="block text-sm font-medium">
-              Certificate
-            </label>
-            <select
-              id={`${baseId}-cert`}
-              className="mt-1 w-full rounded border p-2 text-sm"
-              value={selected}
-              onChange={(e) => {
-                setSelected(e.target.value);
-                setResult(null);
-              }}
-            >
-              <option value="">Select a verified certificate&hellip;</option>
-              {certs.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.title} &mdash; {c.institution}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <fieldset>
-            <legend className="text-sm font-medium">Facts to reveal</legend>
-            <p className="text-xs text-gray-600">Nothing is revealed unless you tick it. Your name, email and phone are never part of this credential.</p>
-            <div className="mt-2 space-y-2">
-              {CLAIM_OPTIONS.map((c) => (
-                <div key={c.name} className="flex items-start gap-3">
-                  <input
-                    id={`${baseId}-${c.name}`}
-                    type="checkbox"
-                    className="mt-1 h-4 w-4"
-                    checked={Boolean(reveal[c.name])}
-                    onChange={(e) => {
-                      setReveal((prev) => ({ ...prev, [c.name]: e.target.checked }));
-                      setResult(null);
-                    }}
-                  />
-                  <label htmlFor={`${baseId}-${c.name}`} className="text-sm">
-                    <span className="block font-medium">{c.label}</span>
-                    <span className="text-gray-600">{c.hint}</span>
-                  </label>
-                </div>
-              ))}
-            </div>
-          </fieldset>
-
-          <fieldset>
-            <legend className="text-sm font-medium">Recipient label (optional)</legend>
-            <div className="mt-2 flex items-start gap-3">
-              <input
-                id={`${baseId}-bind`}
-                type="checkbox"
-                className="mt-1 h-4 w-4"
-                checked={bind}
-                onChange={(e) => setBind(e.target.checked)}
-              />
-              <label htmlFor={`${baseId}-bind`} className="text-sm">
-                <span className="block font-medium">Sign a recipient label into the link</span>
-                <span className="text-gray-600">
-                  Creates a one-time key in this browser that signs the audience and nonce below together with exactly
-                  what you reveal. This is an integrity label, not a lock: anyone who has the link can still open it.
-                </span>
-              </label>
-            </div>
-            {bind && (
-              <div className="mt-3 grid gap-3 sm:grid-cols-2">
-                <div>
-                  <label htmlFor={`${baseId}-aud`} className="block text-sm">
-                    Audience (e.g. recruiter or company)
-                  </label>
-                  <input
-                    id={`${baseId}-aud`}
-                    className="mt-1 w-full rounded border p-2 text-sm"
-                    value={audience}
-                    maxLength={200}
-                    onChange={(e) => setAudience(e.target.value)}
-                  />
-                </div>
-                <div>
-                  <label htmlFor={`${baseId}-nonce`} className="block text-sm">
-                    Nonce (leave empty to generate)
-                  </label>
-                  <input
-                    id={`${baseId}-nonce`}
-                    className="mt-1 w-full rounded border p-2 text-sm"
-                    value={nonce}
-                    maxLength={200}
-                    onChange={(e) => setNonce(e.target.value)}
-                  />
-                </div>
-              </div>
-            )}
-          </fieldset>
-
-          <button
-            type="submit"
-            disabled={busy || !selected}
-            className="rounded bg-black px-4 py-2 text-sm font-medium text-white disabled:opacity-50"
-          >
-            {busy ? 'Creating link…' : 'Create share link'}
-          </button>
-        </form>
-      )}
-
-      {result && (
-        <section aria-labelledby={`${baseId}-result`} className="mt-8 rounded-lg border p-4">
-          <h2 id={`${baseId}-result`} className="text-lg font-semibold">
-            Your share link
-          </h2>
-          <p className="mt-1 text-sm text-gray-700">
-            Reveals: {result.revealed.length > 0 ? result.revealed.join(', ') : 'nothing except that a valid credential exists'}.
-            {result.bound ? ' Signed with a recipient label.' : ''} Expires {new Date(result.expiresAt).toLocaleDateString()}.
+    <AppShell
+      role="student"
+      title="Share selected facts"
+      description="Choose what the recipient can see. Anything you leave unticked is not in the link, so it cannot be recovered from it. The recipient can check that the issuer signed what you reveal."
+    >
+      <div className="max-w-3xl">
+        {error && (
+          <p role="alert" className="cs-note cs-note-bad mb-5">
+            {error}
           </p>
-          <label htmlFor={`${baseId}-url`} className="mt-3 block text-sm font-medium">
-            Link
-          </label>
-          <textarea
-            id={`${baseId}-url`}
-            readOnly
-            rows={4}
-            className="mt-1 w-full break-all rounded border p-2 font-mono text-xs"
-            value={result.url}
-            onFocus={(e) => e.currentTarget.select()}
-          />
-          <div className="mt-2 flex items-center gap-3">
-            <button type="button" onClick={() => void copy()} className="rounded border px-3 py-1.5 text-sm">
-              Copy link
+        )}
+
+        {loading ? (
+          <p role="status">Loading your certificates…</p>
+        ) : certs.length === 0 ? (
+          !error && <p>You have no verified certificates to share. A certificate can be shared once a faculty member approves it.</p>
+        ) : (
+          <form
+            className="cs-sheet space-y-7 p-5 sm:p-7"
+            onSubmit={(e) => {
+              e.preventDefault();
+              void createLink();
+            }}
+          >
+            <div>
+              <label htmlFor={`${baseId}-cert`} className="cs-label">
+                Certificate
+              </label>
+              <select
+                id={`${baseId}-cert`}
+                className="cs-input"
+                value={selected}
+                onChange={(e) => {
+                  setSelected(e.target.value);
+                  setResult(null);
+                }}
+              >
+                <option value="">Select a verified certificate</option>
+                {certs.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.title}, {c.institution}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <fieldset>
+              <legend className="font-semibold">Facts to reveal</legend>
+              <p className="cs-muted mt-1 text-sm">Your name, email and phone are never part of this credential.</p>
+              <div className="mt-3 space-y-3">
+                {CLAIM_OPTIONS.map((c) => (
+                  <div key={c.name} className="flex items-start gap-3">
+                    <input
+                      id={`${baseId}-${c.name}`}
+                      type="checkbox"
+                      className="mt-1 size-5 shrink-0 accent-action"
+                      checked={Boolean(reveal[c.name])}
+                      onChange={(e) => {
+                        setReveal((prev) => ({ ...prev, [c.name]: e.target.checked }));
+                        setResult(null);
+                      }}
+                    />
+                    <label htmlFor={`${baseId}-${c.name}`}>
+                      {c.label}
+                      <span className="cs-muted block text-sm">{c.hint}</span>
+                    </label>
+                  </div>
+                ))}
+              </div>
+            </fieldset>
+
+            <fieldset>
+              <legend className="font-semibold">Recipient label (optional)</legend>
+              <div className="mt-3 flex items-start gap-3">
+                <input
+                  id={`${baseId}-bind`}
+                  type="checkbox"
+                  className="mt-1 size-5 shrink-0 accent-action"
+                  checked={bind}
+                  onChange={(e) => {
+                    setBind(e.target.checked);
+                    setResult(null);
+                  }}
+                />
+                <label htmlFor={`${baseId}-bind`}>
+                  Sign a recipient label into the link
+                  <span className="cs-muted block text-sm">
+                    A one-time key made in this browser signs the audience and nonce below together with what you reveal.
+                    It is a label, not a lock: anyone who has the link can still open it.
+                  </span>
+                </label>
+              </div>
+              {bind && (
+                <div className="mt-4 grid gap-4 sm:grid-cols-2">
+                  <div>
+                    <label htmlFor={`${baseId}-aud`} className="cs-label">
+                      Audience, for example a company
+                    </label>
+                    <input
+                      id={`${baseId}-aud`}
+                      className="cs-input"
+                      value={audience}
+                      maxLength={200}
+                      onChange={(e) => {
+                        setAudience(e.target.value);
+                        setResult(null);
+                      }}
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor={`${baseId}-nonce`} className="cs-label">
+                      Nonce (generated if left empty)
+                    </label>
+                    <input
+                      id={`${baseId}-nonce`}
+                      className="cs-input"
+                      value={nonce}
+                      maxLength={200}
+                      onChange={(e) => {
+                        setNonce(e.target.value);
+                        setResult(null);
+                      }}
+                    />
+                  </div>
+                </div>
+              )}
+            </fieldset>
+
+            <button type="submit" disabled={busy || !selected} className="cs-btn cs-btn-primary">
+              {busy ? 'Creating link…' : 'Create share link'}
             </button>
-            <span role="status" aria-live="polite" className="text-sm text-green-700">
-              {copied ? 'Copied.' : ''}
-            </span>
-          </div>
-          <ul className="mt-4 list-disc space-y-1 pl-5 text-xs text-gray-600">
-            <li>The revealed facts live in the part of the link after the # sign, which browsers never send to a server.</li>
-            <li>Anyone holding the link can see the revealed facts until the credential expires or is revoked. Share it only with people you trust.</li>
-            <li>Revoking the underlying credential makes every link stop verifying.</li>
-          </ul>
-        </section>
-      )}
-    </main>
+          </form>
+        )}
+
+        {result && (
+          <section aria-labelledby={`${baseId}-result`} className="cs-sheet mt-6 p-5 sm:p-7">
+            <h2 id={`${baseId}-result`} className="cs-h2">
+              Your share link
+            </h2>
+            <p className="mb-4 mt-2">
+              Reveals: {result.revealed.length > 0 ? result.revealed.map(labelOf).join(', ') : 'only that a valid credential exists'}.
+              {result.bound ? ' Signed with a recipient label.' : ''} Expires {formatDate(result.expiresAt)}.
+            </p>
+            <CopyField key={result.url} label="Link" value={result.url} copyLabel="Copy link" />
+            <ul className="cs-muted mt-3 list-disc space-y-1 pl-5 text-sm">
+              <li>The revealed facts are in the part of the link after the # sign, which browsers never send to a server.</li>
+              <li>Anyone with the link can read the revealed facts, even after it expires or the credential is revoked. After that the check fails.</li>
+            </ul>
+          </section>
+        )}
+      </div>
+    </AppShell>
   );
 }

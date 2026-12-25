@@ -8,7 +8,7 @@ export default async function DashboardRedirectPage() {
     redirect('/login');
   }
 
-  const { user, role, approvalStatus } = result;
+  const { user, role, approvalStatus, organizationId } = result;
 
   // Super admin gets their own dashboard
   if (role === 'super_admin') {
@@ -51,22 +51,20 @@ export default async function DashboardRedirectPage() {
   // For students, check if profile is complete (only full_name is required now)
   // Other fields (university, major, etc.) are collected during signup, so we don't require them here
   if (role === 'student') {
-    try {
-      const supabase = await createSupabaseServerClient();
-      const { data: prof } = await supabase
-        .from('profiles')
-        .select('full_name')
-        .eq('id', user.id)
-        .maybeSingle();
-      
-      // Only redirect to onboarding if full_name is missing (shouldn't happen with new signup flow)
-      if (!prof || !prof.full_name) {
-          redirect('/onboarding');
-      }
-    } catch (error) {
-      console.error('Error checking profile:', error);
-      // If we can't check profile, still allow access to dashboard
+    // Signed in, but no role row yet (first Google sign-in): role and organization are picked in signup.
+    if (!approvalStatus && !organizationId) {
+      redirect(`/signup?${new URLSearchParams({ email: user.email ?? '', oauth: 'true' })}`);
     }
+
+    // redirect() works by throwing, so it must stay outside any try/catch.
+    const supabase = await createSupabaseServerClient();
+    const { data: prof, error } = await supabase
+      .from('profiles')
+      .select('full_name')
+      .eq('id', user.id)
+      .maybeSingle();
+    if (error) console.error('Error checking profile:', error);
+    else if (!prof?.full_name) redirect('/onboarding');
     
     // Student with complete profile goes to student dashboard
     redirect('/student/dashboard');

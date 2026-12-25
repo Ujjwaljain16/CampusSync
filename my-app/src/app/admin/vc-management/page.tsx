@@ -1,270 +1,182 @@
 'use client';
 
-import React, { useRef, useState } from 'react';
-import { Key, CheckCircle, XCircle, RefreshCw, AlertTriangle, Search, Info } from 'lucide-react';
-import { apiFetchJson, ApiError } from '@/lib/apiClient';
+import { useRef, useState, type FormEvent } from 'react';
+import Link from 'next/link';
+import { AppShell, Seal, StatusBadge } from '@/components/app';
+import { formatDate, messageOf, request } from '@/components/features/admin/api';
+import { ConfirmDialog } from '@/components/features/admin/ConfirmDialog';
+import {
+  canRevoke,
+  checkCredential,
+  problemText,
+  readCredentialId,
+  type CredentialAnswer,
+} from '@/components/features/admin/credential';
+import { useAdminSession } from '@/components/features/admin/useAdminSession';
+import { toast } from '@/components/ui/toast';
 
-/**
- * VC management.
- *
- * The server only exposes per-credential endpoints (`GET /api/vcs/verify?vcId=`,
- * `POST /api/vcs/revoke`, `POST /api/certificates/issue`); there are no aggregate
- * statistics endpoints, so no counts are shown (and none are invented).
- */
+const text = (value: unknown) => (typeof value === 'string' && value ? value : 'Not given');
 
-interface VerifyResult {
-  valid?: boolean;
-  revoked?: boolean;
-  reason?: string;
-  status?: string;
-}
-
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
-function messageOf(e: unknown, fallback: string): string {
-  if (e instanceof ApiError) return e.message;
-  return e instanceof Error ? e.message : fallback;
-}
-
-type Tab = 'overview' | 'verify' | 'revoke' | 'keys';
-
-export default function VCManagementPage() {
-  const [activeTab, setActiveTab] = useState<Tab>('overview');
-
-  // Verify
-  const [vcId, setVcId] = useState('');
-  const [verifying, setVerifying] = useState(false);
-  const [verifyResult, setVerifyResult] = useState<VerifyResult | null>(null);
-  const [verifyError, setVerifyError] = useState<string | null>(null);
-  const verifyReq = useRef(0);
-
-  // Revoke
-  const [revokeId, setRevokeId] = useState('');
-  const [reason, setReason] = useState('');
-  const [confirming, setConfirming] = useState(false);
+export default function CredentialsPage() {
+  const { shell } = useAdminSession();
+  const [input, setInput] = useState('');
+  const [checking, setChecking] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [found, setFound] = useState<{ id: string; answer: CredentialAnswer } | null>(null);
   const [revoking, setRevoking] = useState(false);
-  const [revokeMessage, setRevokeMessage] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null);
+  const latest = useRef(0);
 
-  async function handleVerify(e: React.FormEvent) {
-    e.preventDefault();
-    const id = vcId.trim();
-    setVerifyResult(null);
-    setVerifyError(null);
-    if (!UUID_RE.test(id)) {
-      setVerifyError('Enter a valid credential ID (UUID).');
-      return;
-    }
-    const reqId = ++verifyReq.current;
-    setVerifying(true);
+  async function look(ids: string[]) {
+    const call = ++latest.current;
+    setChecking(true);
+    setError(null);
     try {
-      const result = await apiFetchJson<VerifyResult>(`/api/vcs/verify?vcId=${encodeURIComponent(id)}`, { cache: 'no-store' });
-      if (reqId !== verifyReq.current) return;
-      setVerifyResult(result && typeof result === 'object' ? result : {});
-    } catch (err) {
-      if (reqId !== verifyReq.current) return;
-      setVerifyError(messageOf(err, 'Verification request failed'));
+      const result = await checkCredential(ids);
+      if (call === latest.current) setFound(result);
+    } catch (e) {
+      if (call === latest.current) setError(messageOf(e));
     } finally {
-      if (reqId === verifyReq.current) setVerifying(false);
+      if (call === latest.current) setChecking(false);
     }
   }
 
-  async function handleRevoke() {
-    if (revoking) return;
-    setRevoking(true);
-    setRevokeMessage(null);
-    try {
-      await apiFetchJson('/api/vcs/revoke', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ credentialId: revokeId.trim(), reason: reason.trim() }),
-      });
-      setRevokeMessage({ kind: 'ok', text: 'Credential revoked.' });
-      setRevokeId('');
-      setReason('');
-    } catch (err) {
-      setRevokeMessage({ kind: 'error', text: messageOf(err, 'Revocation failed') });
-    } finally {
-      setRevoking(false);
-      setConfirming(false);
-    }
-  }
-
-  function requestRevoke(e: React.FormEvent) {
+  function submit(e: FormEvent) {
     e.preventDefault();
-    setRevokeMessage(null);
-    if (!UUID_RE.test(revokeId.trim())) {
-      setRevokeMessage({ kind: 'error', text: 'Enter a valid credential ID (UUID).' });
+    setFound(null);
+    const ids = readCredentialId(input);
+    if (ids.length === 0) {
+      setError('This is not a credential id or a verification link. An id looks like urn:uuid:1b4e28ba-2fa1-11d2-883f-0016d3cca427.');
       return;
     }
-    if (!reason.trim()) {
-      setRevokeMessage({ kind: 'error', text: 'A reason is required to revoke a credential.' });
-      return;
-    }
-    setConfirming(true);
+    void look(ids);
   }
 
-  const tabs: { id: Tab; name: string; icon: typeof Search }[] = [
-    { id: 'overview', name: 'Overview', icon: Info },
-    { id: 'verify', name: 'Verify credential', icon: CheckCircle },
-    { id: 'revoke', name: 'Revoke credential', icon: XCircle },
-    { id: 'keys', name: 'Key management', icon: Key },
-  ];
+  async function revoke(reason: string) {
+    if (!found) return;
+    await request('/api/vcs/revoke', 'POST', { credentialId: found.id, reason });
+    toast.success('Credential revoked');
+    setRevoking(false);
+    setFound({ id: found.id, answer: { ...found.answer, valid: false, revoked: true, reason: 'revoked', revokedReason: reason } });
+    void look([found.id]);
+  }
+
+  const subject = found?.answer.credentialSubject;
 
   return (
-    <div className="min-h-screen bg-gray-900 text-white">
-      <div className="bg-gray-800 border-b border-gray-700">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6">
-          <h1 className="text-3xl font-bold text-white">VC Management</h1>
-          <p className="text-gray-300 mt-1">Verify and revoke individual Verifiable Credentials</p>
+    <AppShell role={shell} title="Credentials" description="Look up one signed credential and revoke it if it should no longer count.">
+      <form onSubmit={submit} noValidate className="max-w-3xl">
+        <label htmlFor="credential" className="cs-label">
+          Credential id or verification link
+        </label>
+        <div className="flex flex-col gap-3 sm:flex-row">
+          <input
+            id="credential"
+            className="cs-input"
+            value={input}
+            onChange={(e) => setInput(e.target.value)}
+            autoComplete="off"
+            spellCheck={false}
+            aria-describedby="credential-hint"
+          />
+          <button type="submit" className="cs-btn cs-btn-primary shrink-0" disabled={checking}>
+            {checking ? 'Looking up…' : 'Look up credential'}
+          </button>
         </div>
-      </div>
+        <p id="credential-hint" className="cs-muted mt-2 text-sm">
+          The student has the link on their certificates page. The id is also in the downloaded credential file.
+        </p>
+      </form>
 
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6">
-        <div className="border-b border-gray-700">
-          <nav className="-mb-px flex space-x-8 overflow-x-auto" aria-label="VC management sections">
-            {tabs.map((tab) => {
-              const Icon = tab.icon;
-              return (
-                <button
-                  key={tab.id}
-                  onClick={() => setActiveTab(tab.id)}
-                  aria-current={activeTab === tab.id ? 'page' : undefined}
-                  className={`flex items-center space-x-2 py-2 px-1 border-b-2 font-medium text-sm whitespace-nowrap ${
-                    activeTab === tab.id
-                      ? 'border-blue-500 text-blue-400'
-                      : 'border-transparent text-gray-400 hover:text-gray-300 hover:border-gray-300'
-                  }`}
-                >
-                  <Icon className="w-4 h-4" />
-                  <span>{tab.name}</span>
-                </button>
-              );
-            })}
-          </nav>
-        </div>
-      </div>
+      {error && (
+        <p role="alert" className="cs-note cs-note-bad mt-6 max-w-3xl break-words">
+          {error}
+        </p>
+      )}
 
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pb-8">
-        {activeTab === 'overview' && (
-          <div className="space-y-4">
-            <h2 className="text-2xl font-bold">Overview</h2>
-            <div className="bg-gray-800 rounded-lg p-6" role="status">
-              <p className="text-gray-200">Issuance, verification and revocation statistics are unavailable.</p>
-              <p className="text-gray-400 text-sm mt-2">
-                The server does not expose aggregate VC statistics. Use the tabs above to verify or revoke a specific
-                credential. Credentials are issued per certificate from the faculty review flow.
-              </p>
-            </div>
-          </div>
-        )}
-
-        {activeTab === 'verify' && (
-          <div className="space-y-4">
-            <h2 className="text-2xl font-bold">Verify a credential</h2>
-            <form onSubmit={handleVerify} className="bg-gray-800 rounded-lg p-6 space-y-4">
-              <div>
-                <label htmlFor="vc-verify-id" className="block text-sm text-gray-300 mb-1">Credential ID</label>
-                <input
-                  id="vc-verify-id"
-                  value={vcId}
-                  onChange={(e) => setVcId(e.target.value)}
-                  className="w-full bg-gray-700 border border-gray-600 rounded px-3 py-2 font-mono text-sm"
-                  placeholder="00000000-0000-0000-0000-000000000000"
-                  autoComplete="off"
-                />
+      <div aria-live="polite" className="mt-6 max-w-3xl">
+        {found && (
+          <section aria-label="Credential" className="cs-sheet p-5 sm:p-6">
+            <div className="flex items-start justify-between gap-5">
+              <div className="min-w-0">
+                {found.answer.revoked && <StatusBadge status="revoked" />}
+                {found.answer.valid && <StatusBadge status="verified" />}
+                <h2 className="cs-h2 mt-2 break-words">
+                  {subject ? text(subject.title) : found.answer.reason === 'unknown_credential' ? 'Credential not found' : 'Credential not verified'}
+                </h2>
+                {found.answer.valid && <p className="mt-1">Signed here, unaltered and not revoked.</p>}
+                {!found.answer.valid && !found.answer.revoked && <p className="mt-1">{problemText(found.answer.reason)}</p>}
               </div>
-              <button
-                type="submit"
-                disabled={verifying}
-                className="bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white px-4 py-2 rounded-lg flex items-center space-x-2"
-              >
-                {verifying ? <RefreshCw className="w-4 h-4 animate-spin" /> : <Search className="w-4 h-4" />}
-                <span>{verifying ? 'Checking…' : 'Verify'}</span>
-              </button>
-              <div aria-live="polite">
-                {verifyError && (
-                  <p className="text-red-300 flex items-center" role="alert">
-                    <AlertTriangle className="w-4 h-4 mr-2" />
-                    {verifyError}
-                  </p>
-                )}
-                {verifyResult && (
-                  <div className={`rounded p-4 border ${verifyResult.valid ? 'border-green-500/50 bg-green-900/20' : 'border-red-500/50 bg-red-900/20'}`}>
-                    <p className="font-semibold">
-                      {verifyResult.valid ? 'Credential is valid' : verifyResult.revoked ? 'Credential is revoked' : 'Credential is not valid'}
-                    </p>
-                    {verifyResult.status && <p className="text-sm text-gray-300">Status: {verifyResult.status}</p>}
-                    {verifyResult.reason && <p className="text-sm text-gray-300">Reason: {verifyResult.reason}</p>}
+              {subject && <Seal seed={found.id} size={84} broken={!found.answer.valid} className="shrink-0" />}
+            </div>
+
+            {(subject || found.answer.revoked) && (
+              <dl className="mt-5 grid gap-x-6 gap-y-1 border-t border-rule pt-4 sm:grid-cols-[max-content_1fr] sm:gap-y-2">
+                {(
+                  [
+                    ...(subject
+                      ? [
+                          ['Awarded by', text(subject.institution)],
+                          ['Date on certificate', formatDate(typeof subject.dateIssued === 'string' ? subject.dateIssued : null, 'Not given')],
+                          ['Signed on', formatDate(found.answer.issuedAt)],
+                        ]
+                      : []),
+                    ...(found.answer.revoked
+                      ? [
+                          ['Revoked on', formatDate(found.answer.revokedAt)],
+                          ['Reason', found.answer.revokedReason || 'Not given'],
+                        ]
+                      : []),
+                    ['Credential id', found.id],
+                  ] as Array<[string, string]>
+                ).map(([label, value]) => (
+                  <div key={label} className="contents">
+                    <dt className="cs-muted">{label}</dt>
+                    <dd className="mb-2 break-words font-semibold sm:mb-0">{value}</dd>
                   </div>
-                )}
-              </div>
-            </form>
-          </div>
-        )}
+                ))}
+              </dl>
+            )}
 
-        {activeTab === 'revoke' && (
-          <div className="space-y-4">
-            <h2 className="text-2xl font-bold">Revoke a credential</h2>
-            <form onSubmit={requestRevoke} className="bg-gray-800 rounded-lg p-6 space-y-4">
-              <div>
-                <label htmlFor="vc-revoke-id" className="block text-sm text-gray-300 mb-1">Credential ID</label>
-                <input
-                  id="vc-revoke-id"
-                  value={revokeId}
-                  onChange={(e) => setRevokeId(e.target.value)}
-                  className="w-full bg-gray-700 border border-gray-600 rounded px-3 py-2 font-mono text-sm"
-                  autoComplete="off"
-                />
-              </div>
-              <div>
-                <label htmlFor="vc-revoke-reason" className="block text-sm text-gray-300 mb-1">Reason</label>
-                <textarea
-                  id="vc-revoke-reason"
-                  value={reason}
-                  onChange={(e) => setReason(e.target.value)}
-                  rows={3}
-                  maxLength={500}
-                  className="w-full bg-gray-700 border border-gray-600 rounded px-3 py-2 text-sm"
-                />
-              </div>
-              {!confirming ? (
-                <button type="submit" className="bg-red-600 hover:bg-red-700 text-white px-4 py-2 rounded-lg">
-                  Revoke…
-                </button>
-              ) : (
-                <div className="flex items-center space-x-3" role="alertdialog" aria-label="Confirm revocation">
-                  <span className="text-sm text-red-200">Revoking is permanent. Continue?</span>
-                  <button type="button" onClick={handleRevoke} disabled={revoking} className="bg-red-600 hover:bg-red-700 disabled:opacity-50 text-white px-4 py-2 rounded-lg">
-                    {revoking ? 'Revoking…' : 'Confirm revoke'}
+            {found.answer.reason !== 'unknown_credential' && (
+              <div className="mt-5 flex flex-wrap items-center gap-x-5 gap-y-3">
+                {canRevoke(found.answer) && (
+                  <button type="button" className="cs-btn cs-btn-danger" onClick={() => setRevoking(true)}>
+                    Revoke credential
                   </button>
-                  <button type="button" onClick={() => setConfirming(false)} disabled={revoking} className="bg-gray-600 hover:bg-gray-700 text-white px-4 py-2 rounded-lg">
-                    Cancel
-                  </button>
-                </div>
-              )}
-              <div aria-live="polite">
-                {revokeMessage && (
-                  <p className={revokeMessage.kind === 'ok' ? 'text-green-300' : 'text-red-300'} role={revokeMessage.kind === 'error' ? 'alert' : 'status'}>
-                    {revokeMessage.text}
-                  </p>
                 )}
+                <Link href={`/verify?id=${encodeURIComponent(found.id)}`} className="cs-link" target="_blank">
+                  Open the public check
+                </Link>
               </div>
-            </form>
-          </div>
-        )}
-
-        {activeTab === 'keys' && (
-          <div className="space-y-4">
-            <h2 className="text-2xl font-bold">Key management</h2>
-            <div className="bg-gray-800 rounded-lg p-6" role="status">
-              <p className="text-gray-200">Key rotation and export are unavailable from this page.</p>
-              <p className="text-gray-400 text-sm mt-2">
-                Signing keys are managed through server configuration; there is no API for rotating or exporting them.
-              </p>
-            </div>
-          </div>
+            )}
+          </section>
         )}
       </div>
-    </div>
+
+      <ConfirmDialog
+        open={revoking}
+        title="Revoke this credential?"
+        confirmLabel="Revoke credential"
+        busyLabel="Revoking…"
+        danger
+        note={{
+          label: 'Reason',
+          hint: 'The public check returns this text, so leave out personal details.',
+          minLength: 1,
+          maxLength: 500,
+        }}
+        onConfirm={revoke}
+        onClose={() => setRevoking(false)}
+      >
+        <p>
+          From now on the public check reports {subject ? <strong className="break-words">{text(subject.title)}</strong> : 'this credential'} as
+          revoked. This cannot be undone.
+        </p>
+        <p>
+          The student cannot issue a replacement. The certificate itself stays marked as verified and recruiters still see it. If it should not
+          count either, ask a faculty member to revert its approval instead.
+        </p>
+      </ConfirmDialog>
+    </AppShell>
   );
 }

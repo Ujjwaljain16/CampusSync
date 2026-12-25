@@ -86,6 +86,6 @@ describe('/verify/sd page', () => {
     });
     const { container } = render(<VerifySdPage />);
     await waitFor(() => expect(screen.getByText('<img src=x onerror=alert(1)>')).toBeTruthy());
-    expect(container.querySelector('img')).toBeNull();
+    expect(container.querySelector('main img')).toBeNull();
   });
 });

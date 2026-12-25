@@ -54,8 +54,8 @@ const SKIP = [
   '20261015_00_preflight',
   '20261015_99_status_check',
 ];
-const PRE = ['20261016_02_rate_limits'];
-const POST = ['20261016_01_private_certificates_bucket'];
+const PRE = ['20261016_02_rate_limits', '20261225_02_auth_user_lookup'];
+const POST = ['20261016_01_private_certificates_bucket', '20261225_01_client_write_grants'];
 
 const strip = (n: string) => n.replace(/\.sql$/, '');
 
@@ -131,9 +131,9 @@ describe('the real migration files', () => {
     expect(names((f) => f.kind === 'skip')).toEqual(SKIP);
   });
 
-  it('has exactly two executable migrations: one pre and one post', () => {
+  it('runs the additive files before a deployment and the restricting ones after it', () => {
     const live = files.filter((f) => f.kind === 'normal');
-    expect(live.map((f) => strip(f.name))).toEqual([...POST, ...PRE]);
+    expect(live.map((f) => strip(f.name))).toEqual([...POST, ...PRE].sort());
     expect(names((f) => f.kind === 'normal' && f.phase === 'post')).toEqual(POST);
     expect(names((f) => f.kind === 'normal' && f.phase === 'pre')).toEqual(PRE);
   });

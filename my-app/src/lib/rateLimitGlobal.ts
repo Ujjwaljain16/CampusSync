@@ -6,7 +6,7 @@
  * keeps a fixed-window counter in `public.rate_limits` through the atomic
  * `public.rate_limit_hit` function (service role only), so every instance
  * shares the same counters. It is meant for the few high-value endpoints
- * (login completion, signup, email checks, OCR, public verification).
+ * (login, signup, email checks, OCR, public verification).
  *
  * Failure policy: FAIL OPEN. If the database call errors, times out or the
  * table / function does not exist yet, the request is never blocked because of

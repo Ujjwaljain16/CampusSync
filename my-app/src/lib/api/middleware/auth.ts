@@ -58,9 +58,7 @@ export function withAuth(
 
       // Unexpected exception: logged through the logger, which raises a (throttled, redacted) alert
       logger.error('[withAuth] Unexpected error', err)
-      const errorMessage = err instanceof Error ? err.message : String(err)
-
-      return apiError.internal('Authentication error: ' + errorMessage)
+      return apiError.internal()
     }
   }
 }
@@ -85,7 +83,10 @@ export function withRole(
     try {
       const auth = await requireRole(allowedRoles)
       
-      if (!auth.authorized || !auth.user) {
+      if (!auth.authorized && !auth.user.id) {
+        return apiError.unauthorized(auth.message)
+      }
+      if (!auth.authorized) {
         return apiError.forbidden(auth.message || 'Insufficient permissions')
       }
       
@@ -100,8 +101,7 @@ export function withRole(
       }
       
       logger.error('[withRole] Unexpected error', err)
-      const errorMessage = err instanceof Error ? err.message : String(err)
-      return apiError.internal('Authorization error: ' + errorMessage)
+      return apiError.internal()
     }
   }
 }

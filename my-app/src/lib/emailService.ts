@@ -15,14 +15,12 @@ interface EmailConfig {
 interface NotificationData {
   to: string;
   subject: string;
-  template: 'certificate_approved' | 'certificate_rejected' | 'certificate_auto_approved' | 'manual_review_required' | 'role_approved' | 'role_denied';
+  template: 'certificate_approved' | 'certificate_rejected' | 'role_approved' | 'role_denied';
   data: {
     studentName?: string;
     certificateTitle?: string;
     institution?: string;
-    confidenceScore?: number;
     verificationMethod?: string;
-    portfolioUrl?: string;
     userName?: string;
     requestedRole?: string;
     adminNotes?: string;
@@ -159,12 +157,10 @@ class EmailService {
       adminNotes: escapeHtml(data.adminNotes),
       reason: escapeHtml(data.reason),
       subject: escapeHtml(singleLine(notification.subject)),
-      confidencePct: Math.round((Number.isFinite(data.confidenceScore) ? (data.confidenceScore as number) : 0) * 100),
     };
     const fallbackUrl = siteUrlFallback();
     const dashboardUrl = safeHttpUrl(data.dashboardUrl) || fallbackUrl;
     const supportUrl = safeHttpUrl(data.supportUrl) || fallbackUrl;
-    const portfolioUrl = safeHttpUrl(data.portfolioUrl);
     const link = (url: string | null, label: string) =>
       url ? `<a href="${escapeHtml(url)}" class="button">${label}</a>` : '';
     
@@ -178,8 +174,6 @@ class EmailService {
         .status-badge { display: inline-block; padding: 8px 16px; border-radius: 20px; font-weight: bold; margin: 10px 0; }
         .approved { background: #d4edda; color: #155724; }
         .rejected { background: #f8d7da; color: #721c24; }
-        .auto-approved { background: #d1ecf1; color: #0c5460; }
-        .pending { background: #fff3cd; color: #856404; }
         .button { display: inline-block; padding: 12px 24px; background: #667eea; color: white; text-decoration: none; border-radius: 5px; margin: 10px 0; }
         .footer { text-align: center; margin-top: 30px; color: #666; font-size: 14px; }
       </style>
@@ -196,21 +190,8 @@ class EmailService {
             <p><strong>Certificate:</strong> ${e.certificateTitle}</p>
             <p><strong>Institution:</strong> ${e.institution}</p>
             <p><strong>Verification Method:</strong> ${e.verificationMethod('Manual Review')}</p>
+            ${link(dashboardUrl, 'Open Your Dashboard')}
             <span class="status-badge approved">Approved</span>
-          </div>
-        `;
-        break;
-
-      case 'certificate_auto_approved':
-        content = `
-          <div class="certificate-card">
-            <h3>Certificate Auto-Approved!</h3>
-            <p>Your certificate has been automatically verified and approved using our smart verification system.</p>
-            <p><strong>Certificate:</strong> ${e.certificateTitle}</p>
-            <p><strong>Institution:</strong> ${e.institution}</p>
-            <p><strong>Confidence Score:</strong> ${e.confidencePct}%</p>
-            <p><strong>Verification Method:</strong> ${e.verificationMethod('Automated Verification')}</p>
-            <span class="status-badge auto-approved">Auto-Approved</span>
           </div>
         `;
         break;
@@ -223,21 +204,8 @@ class EmailService {
             <p><strong>Certificate:</strong> ${e.certificateTitle}</p>
             <p><strong>Institution:</strong> ${e.institution}</p>
             <p>Please ensure your certificate is clear, authentic, and meets our verification standards.</p>
+            ${link(dashboardUrl, 'Open Your Dashboard')}
             <span class="status-badge rejected">Rejected</span>
-          </div>
-        `;
-        break;
-
-      case 'manual_review_required':
-        content = `
-          <div class="certificate-card">
-            <h3>Manual Review Required</h3>
-            <p>Your certificate requires manual review by our faculty team.</p>
-            <p><strong>Certificate:</strong> ${e.certificateTitle}</p>
-            <p><strong>Institution:</strong> ${e.institution}</p>
-            <p><strong>Confidence Score:</strong> ${e.confidencePct}%</p>
-            <p>Our team will review your certificate and notify you of the decision soon.</p>
-            <span class="status-badge pending">Pending Review</span>
           </div>
         `;
         break;
@@ -290,11 +258,6 @@ class EmailService {
             <div class="content">
               <h2>Hello ${e.studentName}!</h2>
               ${content}
-              ${portfolioUrl ? `
-                <p>
-                  ${link(portfolioUrl, 'View Your Portfolio')}
-                </p>
-              ` : ''}
               <p>Thank you for using CampusSync for your credential verification needs.</p>
             </div>
             <div class="footer">
@@ -317,29 +280,11 @@ class EmailService {
     });
   }
 
-  async sendCertificateAutoApproved(to: string, data: NotificationData['data']) {
-    return this.sendNotification({
-      to,
-      subject: 'Certificate Auto-Approved - CampusSync',
-      template: 'certificate_auto_approved',
-      data,
-    });
-  }
-
   async sendCertificateRejected(to: string, data: NotificationData['data']) {
     return this.sendNotification({
       to,
       subject: 'Certificate Rejected - CampusSync',
       template: 'certificate_rejected',
-      data,
-    });
-  }
-
-  async sendManualReviewRequired(to: string, data: NotificationData['data']) {
-    return this.sendNotification({
-      to,
-      subject: 'Certificate Requires Review - CampusSync',
-      template: 'manual_review_required',
       data,
     });
   }

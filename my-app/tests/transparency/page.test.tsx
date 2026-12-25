@@ -71,15 +71,15 @@ describe('/transparency page', () => {
   it('shows the verified latest tree head and verifies a credential inclusion proof in the browser', async () => {
     render(<TransparencyPage />);
     await waitFor(() => expect(screen.getByText('Tree head signature.')).toBeTruthy());
-    expect(screen.getAllByText('PASS').length).toBeGreaterThanOrEqual(1);
-    expect(screen.queryByText('FAIL')).toBeNull();
+    expect(screen.getAllByText('Passed').length).toBeGreaterThanOrEqual(1);
+    expect(screen.queryByText('Failed')).toBeNull();
 
     fireEvent.change(screen.getByLabelText('Credential id'), { target: { value: 'cred-1' } });
     fireEvent.click(screen.getByRole('button', { name: /fetch and verify/i }));
     // cred-1 has two events: issued (#1) and revoked (#5)
     await waitFor(() => expect(screen.getByText('credential.revoked')).toBeTruthy());
     expect(screen.getByText('credential.issued')).toBeTruthy();
-    expect(screen.queryByText('FAIL')).toBeNull();
+    expect(screen.queryByText('Failed')).toBeNull();
     expect(screen.getAllByText('Merkle inclusion proof.').length).toBe(2);
   });
 
@@ -94,7 +94,7 @@ describe('/transparency page', () => {
     await waitFor(() => expect(screen.getByRole('alert').textContent).toMatch(/No events/));
   });
 
-  it('flags a FAIL when the log returns a tampered proof', async () => {
+  it('shows a failed check when the log returns a tampered proof', async () => {
     render(<TransparencyPage />);
     await waitFor(() => expect(screen.getByText('Tree head signature.')).toBeTruthy());
     const honest = globalThis.fetch;
@@ -107,7 +107,7 @@ describe('/transparency page', () => {
     });
     fireEvent.change(screen.getByLabelText('Credential id'), { target: { value: 'cred-2' } });
     fireEvent.click(screen.getByRole('button', { name: /fetch and verify/i }));
-    await waitFor(() => expect(screen.getAllByText('FAIL').length).toBeGreaterThan(0));
+    await waitFor(() => expect(screen.getAllByText('Failed').length).toBeGreaterThan(0));
   });
 
   it('asks for an append-only proof on a repeat visit and shows it passing', async () => {

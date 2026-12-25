@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
 const push = vi.fn();
-vi.mock('next/navigation', () => ({ useRouter: () => ({ push, replace: push, refresh: () => undefined }) }));
+vi.mock('next/navigation', () => ({ useRouter: () => ({ push, replace: push, refresh: () => undefined }), usePathname: () => '/' }));
 
 import FacultyWaitingPage from '@/app/faculty/waiting/page';
 import RecruiterWaitingPage from '@/app/recruiter/waiting/page';
@@ -108,7 +108,7 @@ describe('/faculty/waiting', () => {
     installFetch();
     render(<FacultyWaitingPage />);
     await tick(0);
-    expect(screen.getByText('Request Denied')).toBeTruthy();
+    expect(screen.getByText('Request denied')).toBeTruthy();
     expect(screen.getByText('Not on the staff list')).toBeTruthy();
     expect(push).not.toHaveBeenCalled();
   });
@@ -128,10 +128,10 @@ describe('/faculty/waiting', () => {
     installFetch();
     render(<FacultyWaitingPage />);
     await tick(0);
-    expect(screen.getByText(/Failed to fetch approval status/)).toBeTruthy();
+    expect(screen.getByText(/could not be checked/)).toBeTruthy();
     await tick(20_000);
     expect(fetchMock).toHaveBeenCalledTimes(2);
-    expect(screen.queryByText(/Failed to fetch approval status/)).toBeNull();
+    expect(screen.queryByText(/could not be checked/)).toBeNull();
   });
 
   it('stops polling on unmount', async () => {

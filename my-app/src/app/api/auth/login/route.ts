@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { createSupabaseServerClient } from '@/lib/supabaseServer';
-import { enforceRateLimit } from '@/lib/rateLimit';
+import { enforceRateLimit, getClientIp } from '@/lib/rateLimit';
+import { enforceGlobalRateLimit } from '@/lib/rateLimitGlobal';
 import { isValidEmail } from '@/lib/api';
 import type { RoleRow } from '@/lib/api/utils/roles';
 import { resolvePostLogin } from '@/lib/auth/postLogin';
@@ -16,6 +17,21 @@ import { resolvePostLogin } from '@/lib/auth/postLogin';
  * Unconfirmed email (only reported after the password was right): 403 { code: 'email_not_confirmed' }
  */
 
+/** Attempts per window. The reasoning is in docs/RATE-LIMITING.md, "Login". */
+const LIMITS = {
+  login: { limit: 200, windowSeconds: 5 * 60 },
+  'login-client-email': { limit: 10, windowSeconds: 15 * 60 },
+  'login-email': { limit: 30, windowSeconds: 5 * 60 },
+};
+
+async function limitLogin(request: NextRequest, scope: keyof typeof LIMITS, key?: string): Promise<Response | null> {
+  const { limit, windowSeconds } = LIMITS[scope];
+  return (
+    enforceRateLimit(request, scope, { interval: windowSeconds * 1000, uniqueTokenPerInterval: limit }, key) ??
+    (await enforceGlobalRateLimit(request, scope, { limit, windowSeconds }, key))
+  );
+}
+
 const JSON_HEADERS = { 'Cache-Control': 'no-store' };
 const BAD_CREDENTIALS = 'Invalid email or password';
 
@@ -24,7 +40,7 @@ const reply = (body: Record<string, unknown>, status: number) =>
 
 export async function POST(request: NextRequest) {
   // Per client address first, so junk bodies are cheap to reject ...
-  const limited = enforceRateLimit(request, 'login', { interval: 15 * 60 * 1000, uniqueTokenPerInterval: 30 });
+  const limited = await limitLogin(request, 'login');
   if (limited) return limited;
 
   try {
@@ -41,14 +57,13 @@ export async function POST(request: NextRequest) {
       return reply({ error: 'Email and password are required' }, 400);
     }
 
-    // ... and per account, to slow down password guessing spread over many addresses
-    const perAccountLimited = enforceRateLimit(
-      request,
-      'login-account',
-      { interval: 15 * 60 * 1000, uniqueTokenPerInterval: 10 },
-      email.toLowerCase()
-    );
-    if (perAccountLimited) return perAccountLimited;
+    // ... then per client and account. This must come before the account-wide counter: refused attempts
+    // do not reach that one, so a single client cannot use it up and keep the owner out.
+    const account = email.toLowerCase();
+    const accountLimited =
+      (await limitLogin(request, 'login-client-email', `${getClientIp(request)}|${account}`)) ??
+      (await limitLogin(request, 'login-email', account));
+    if (accountLimited) return accountLimited;
 
     const supabase = await createSupabaseServerClient();
     const { data, error } = await supabase.auth.signInWithPassword({ email, password });

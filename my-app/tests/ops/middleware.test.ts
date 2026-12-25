@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { NextRequest } from 'next/server';
+import { NextRequest, NextResponse } from 'next/server';
 
 const updateSession = vi.fn();
 
@@ -59,7 +59,7 @@ describe('middleware behaviour', () => {
     process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY = 'anon';
     delete process.env.GEMINI_API_KEY;
     updateSession.mockResolvedValue({
-      supabaseResponse: new Response('next', { status: 200 }),
+      supabaseResponse: NextResponse.next(),
       user: null,
       supabase: {},
     });

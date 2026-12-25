@@ -260,7 +260,7 @@ describe('revoking credentials', () => {
 describe('certificate files: storage_path', () => {
   it('create persists storage_path (parsed from the validated URL) and no legacy status', async () => {
     asStudent({ certificates: [] });
-    const { status } = await json(await createPOST(req('POST', { publicUrl: OWN_URL, ocr: { title: 'T' } })));
+    const { status } = await json(await createPOST(req('POST', { publicUrl: OWN_URL, ocr: { title: 'T', date_issued: '2024-01-02' } })));
     expect(status).toBe(201);
     expect(db.inserts.certificates[0]).toMatchObject({ file_url: OWN_URL, storage_path: `${STUDENT}/1_cert.pdf` });
     expect(db.inserts.certificates[0]).not.toHaveProperty('status');

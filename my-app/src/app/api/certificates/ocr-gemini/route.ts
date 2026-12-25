@@ -3,11 +3,12 @@ import { NextRequest } from 'next/server';
 import { randomUUID } from 'crypto';
 import { GoogleGenerativeAI } from '@google/generative-ai';
 import { withAuth, success, apiError, error as apiErrorResponse } from '@/lib/api';
-import { createSupabaseServerClient, getServerUserWithRole } from '@/lib/supabaseServer';
+import { createSupabaseAdminClient, createSupabaseServerClient, getServerUserWithRole } from '@/lib/supabaseServer';
 import { logger } from '@/lib/logger';
 import { enforceRateLimit } from '@/lib/rateLimit';
 import { enforceGlobalRateLimit } from '@/lib/rateLimitGlobal';
 import { config } from '@/lib/envValidator';
+import { signConfidence, signRecipient } from '@/lib/recipientName';
 import {
 	checkUpload,
 	extensionForType,
@@ -98,30 +99,52 @@ function parseModelJson(text: string): Record<string, unknown> | null {
 	}
 }
 
+/** Fields read by Gemini. Throws an error response when the document could not be read. */
+async function extractFields(buffer: Buffer, mimeType: string) {
+	logger.debug('Using Gemini Vision API for certificate extraction', {
+		fileSize: buffer.length,
+		fileType: mimeType,
+	});
+
+	let text: string;
+	try {
+		text = await callGemini(buffer, mimeType);
+	} catch (err) {
+		if (err instanceof Response) throw err;
+		if (err instanceof GeminiTimeoutError) {
+			logger.error('Gemini request timed out');
+			throw apiErrorResponse('Certificate extraction timed out. Please try again.', 504);
+		}
+		logger.error('Gemini request failed', err instanceof Error ? err.message : 'unknown');
+		throw apiErrorResponse('Certificate extraction failed. Please try again.', 502);
+	}
+
+	const extracted = parseModelJson(text);
+	if (!extracted) {
+		logger.error('Gemini response was not valid JSON');
+		throw apiError.validation('Could not read the certificate. Please upload a clearer file.');
+	}
+	return extracted;
+}
+
 export const POST = withAuth(async (request: NextRequest, { user }) => {
-	// Only approved students that belong to an organization may use OCR
+	// Only approved students that belong to an organization may use OCR. Someone who is a student in
+	// one organization may hold a higher role in another.
 	const authz = await getServerUserWithRole();
-	if (
-		!authz ||
-		authz.role !== 'student' ||
-		authz.approvalStatus === 'pending' ||
-		authz.approvalStatus === 'denied'
-	) {
+	const onlyStudent =
+		authz?.role === 'student' && authz.approvalStatus !== 'pending' && authz.approvalStatus !== 'denied';
+	if (!authz || (!onlyStudent && !authz.studentOrganizationId)) {
 		throw apiError.forbidden('Certificate upload is only available to students');
 	}
-	if (!authz.organizationId) {
+	if (!(authz.studentOrganizationId ?? authz.organizationId)) {
 		throw apiError.forbidden('Join an organization before uploading certificates');
 	}
 
 	// Expensive (storage + paid LLM call): per-minute and per-day limits per user
 	const limited = enforceRateLimit(request, 'ocr-gemini', { interval: 60 * 1000, uniqueTokenPerInterval: 6 }, user.id);
 	if (limited) return limited;
-	const dailyLimited = enforceRateLimit(request, 'ocr-gemini-daily', DAILY_LIMIT, user.id);
-	if (dailyLimited) return dailyLimited;
 	const globalLimited = await enforceGlobalRateLimit(request, 'ocr-gemini', { limit: 6, windowSeconds: 60 }, user.id);
 	if (globalLimited) return globalLimited;
-	const globalDailyLimited = await enforceGlobalRateLimit(request, 'ocr-gemini-daily', { limit: 50, windowSeconds: 24 * 60 * 60 }, user.id);
-	if (globalDailyLimited) return globalDailyLimited;
 
 	// Reject oversized bodies BEFORE they are buffered by formData()
 	const contentLength = Number(request.headers.get('content-length'));
@@ -154,30 +177,16 @@ export const POST = withAuth(async (request: NextRequest, { user }) => {
 		);
 	}
 
-	logger.debug('Using Gemini Vision API for certificate extraction', {
-		fileSize: file.size,
-		fileType: check.type,
-	});
+	// Counted per accepted file, so a refused one does not use up the day's allowance
+	const dailyLimited = enforceRateLimit(request, 'ocr-gemini-daily', DAILY_LIMIT, user.id);
+	if (dailyLimited) return dailyLimited;
+	const globalDailyLimited = await enforceGlobalRateLimit(request, 'ocr-gemini-daily', { limit: 50, windowSeconds: 24 * 60 * 60 }, user.id);
+	if (globalDailyLimited) return globalDailyLimited;
 
-	// 1. Extract FIRST: nothing is stored unless the document could be read
-	let text: string;
-	try {
-		text = await callGemini(buffer, check.type);
-	} catch (err) {
-		if (err instanceof Response) throw err;
-		if (err instanceof GeminiTimeoutError) {
-			logger.error('Gemini request timed out');
-			throw apiErrorResponse('Certificate extraction timed out. Please try again.', 504);
-		}
-		logger.error('Gemini request failed', err instanceof Error ? err.message : 'unknown');
-		throw apiErrorResponse('Certificate extraction failed. Please try again.', 502);
-	}
-
-	const extracted = parseModelJson(text);
-	if (!extracted) {
-		logger.error('Gemini response was not valid JSON');
-		throw apiError.validation('Could not read the certificate. Please upload a clearer file.');
-	}
+	// The student may type the fields instead; the file is then never sent to Gemini. Otherwise
+	// extraction comes first, so nothing is stored for a document that could not be read.
+	const typedByStudent = formData?.get('mode') === 'manual';
+	const extracted: Awaited<ReturnType<typeof extractFields>> = typedByStudent ? {} : await extractFields(buffer, check.type);
 
 	// Model output is untrusted: normalise, strip control characters, cap lengths
 	const title = sanitizeModelText(extracted.title, MAX_TITLE);
@@ -186,13 +195,14 @@ export const POST = withAuth(async (request: NextRequest, { user }) => {
 	const description = sanitizeModelText(extracted.description, MAX_DESCRIPTION);
 	const rawText = sanitizeModelText(extracted.raw_text, MAX_RAW_TEXT);
 	const dateIssued = normalizeIsoDate(extracted.date_issued);
-	const confidence = normalizeConfidence(extracted.confidence);
+	const confidence = typedByStudent ? null : normalizeConfidence(extracted.confidence);
 
-	// 2. Upload only after a successful parse
 	const filePath = `${user.id}/${Date.now()}_${randomUUID()}.${extensionForType(check.type)}`;
 
 	const supabase = await createSupabaseServerClient();
-	const { data: uploadData, error: uploadError } = await supabase.storage
+	// Clients have no write access to the bucket: only a file that passed checkUpload() is stored.
+	const admin = await createSupabaseAdminClient();
+	const { data: uploadData, error: uploadError } = await admin.storage
 		.from('certificates')
 		.upload(filePath, buffer, {
 			contentType: check.type,
@@ -212,6 +222,8 @@ export const POST = withAuth(async (request: NextRequest, { user }) => {
 		success: true,
 		publicUrl,
 		filePath: uploadData.path,
+		recipientReading: signRecipient(filePath, recipient),
+		confidenceReading: signConfidence(filePath, confidence),
 		ocr: {
 			title,
 			institution,
@@ -227,5 +239,5 @@ export const POST = withAuth(async (request: NextRequest, { user }) => {
 				date_issued: dateIssued,
 			},
 		},
-	}, 'Certificate extraction successful');
+	}, typedByStudent ? 'File uploaded' : 'Certificate extraction successful');
 });

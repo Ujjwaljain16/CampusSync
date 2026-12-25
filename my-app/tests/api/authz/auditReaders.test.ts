@@ -5,7 +5,6 @@ import { uuid } from '../../helpers/fakeSupabase';
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { GET as approvalHistoryGET } from '@/app/api/certificates/approval-history/route';
-import { GET as adminDashboardGET } from '@/app/api/admin/dashboard/route';
 
 const ORG_A = uuid(1);
 const ORG_B = uuid(2);
@@ -97,21 +96,5 @@ describe('GET /api/certificates/approval-history', () => {
     expect(src).not.toContain('target_user_id');
     expect(src).toContain('target_type');
     expect(src).not.toContain('.single()');
-  });
-});
-
-describe('GET /api/admin/dashboard', () => {
-  it('returns recent activity keyed by actor_id for the caller organization', async () => {
-    harness.signIn(ADMIN);
-    const res = await adminDashboardGET(req('/api/admin/dashboard'));
-    expect(res.status).toBe(200);
-    const activity = ((await res.json()) as any).data.recent_activity;
-    expect(activity).toHaveLength(1);
-    expect(activity[0].actor_id).toBe(FACULTY);
-  });
-
-  it('does not select the legacy user_id audit column', () => {
-    const src = readFileSync('src/app/api/admin/dashboard/route.ts', 'utf8');
-    expect(src).not.toMatch(/user_id/);
   });
 });

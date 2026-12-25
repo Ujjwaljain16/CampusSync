@@ -1,6 +1,9 @@
 'use client';
 
-import React, { use, useCallback, useEffect, useState } from 'react';
+import { use, useCallback, useEffect, useState } from 'react';
+import { Header, Footer } from '@/components/layout';
+import { Seal } from '@/components/app';
+import { formatDate } from '@/components/features/student/format';
 
 interface PortfolioCertificate {
   id: string;
@@ -19,8 +22,6 @@ type PageState =
 type VerifyState = 'checking' | 'valid' | 'invalid' | 'unavailable';
 
 const MAX_AUTO_VERIFY = 20;
-
-const shell = 'min-h-[calc(100vh-120px)] bg-gradient-to-br from-slate-900 via-purple-900 to-slate-900 py-10';
 
 /**
  * Public portfolio. API contract: GET /api/public/portfolio/:id ->
@@ -71,7 +72,7 @@ export default function PublicPortfolioPage({ params }: { params: Promise<{ user
         }
         const json = await res.json().catch(() => null);
         if (!res.ok) {
-          setState({ kind: 'error', message: (json && typeof json.error === 'string' && json.error) || 'Failed to load portfolio' });
+          setState({ kind: 'error', message: (json && typeof json.error === 'string' && json.error) || 'The portfolio could not be loaded. Reload the page to try again.' });
           return;
         }
         // Envelope: { data: { certificates } }
@@ -85,92 +86,90 @@ export default function PublicPortfolioPage({ params }: { params: Promise<{ user
         }
       } catch (e) {
         if (e instanceof DOMException && e.name === 'AbortError') return;
-        setState({ kind: 'error', message: 'Failed to load portfolio' });
+        setState({ kind: 'error', message: 'The portfolio could not be loaded. Reload the page to try again.' });
       }
     })();
 
     return () => controller.abort();
   }, [userId, verifyOne]);
 
-  const status = (() => {
-    switch (state.kind) {
-      case 'loading':
-        return 'Loading portfolio…';
-      case 'private':
-        return 'This portfolio is private.';
-      case 'error':
-        return state.message;
-      case 'ready':
-        return state.certificates.length === 0
-          ? 'No verified credentials yet.'
-          : `${state.certificates.length} verified credential${state.certificates.length === 1 ? '' : 's'}`;
-    }
-  })();
+  const count = state.kind === 'ready' ? state.certificates.length : 0;
 
   return (
-    <div className={shell}>
-      <div className="max-w-5xl mx-auto px-6">
-        <h1 className="text-white text-2xl font-bold mb-6">Public Portfolio</h1>
-        <p
-          role={state.kind === 'error' ? 'alert' : 'status'}
-          aria-live="polite"
-          className={state.kind === 'error' ? 'text-red-400 mb-4' : 'text-white/80 mb-4'}
-        >
-          {status}
-        </p>
+    <div className="cs-page flex flex-col">
+      <Header />
+      <main className="cs-wrap flex-1 py-10">
+        <div className="mx-auto max-w-4xl">
+          <h1 className="cs-h1">Student portfolio</h1>
 
-        {state.kind === 'ready' && state.certificates.length > 0 && (
-          <ul className="space-y-4">
-            {state.certificates.map((cert) => {
-              const v = verify[cert.id];
-              const hasJws = Boolean(cert.credential?.jws);
-              return (
-                <li key={cert.id} className="rounded-2xl p-5 border border-white/20 bg-white/5 backdrop-blur-xl">
-                  <div className="flex items-center justify-between gap-4">
-                    <div>
-                      <p className="text-white font-medium">{cert.title || 'Untitled credential'}</p>
-                      {cert.institution && <p className="text-sm text-white/70">{cert.institution}</p>}
-                      <p className="text-sm text-white/70">
-                        {cert.date_issued && !Number.isNaN(Date.parse(cert.date_issued))
-                          ? `Issued ${new Date(cert.date_issued).toLocaleDateString()}`
-                          : 'Issue date not available'}
-                      </p>
-                    </div>
-                    <div className="flex items-center gap-3" aria-live="polite">
-                      {hasJws ? (
-                        <>
-                          {v === 'checking' && <span className="text-white/70">Checking signature…</span>}
-                          {v === 'valid' && <span className="text-emerald-300">Signature verified</span>}
-                          {v === 'invalid' && <span className="text-rose-300">Signature invalid</span>}
-                          {(v === 'unavailable' || v === undefined) && (
-                            <button
-                              className="bg-blue-600 text-white px-3 py-1.5 rounded-lg font-medium hover:bg-blue-700 transition-all"
-                              onClick={() => verifyOne(cert)}
-                            >
-                              Verify credential
-                            </button>
-                          )}
-                          {v === 'unavailable' && <span className="text-yellow-300">Could not check</span>}
-                          {v === 'invalid' && (
-                            <button
-                              className="bg-white/10 text-white px-3 py-1.5 rounded-lg hover:bg-white/20"
-                              onClick={() => verifyOne(cert)}
-                            >
-                              Retry
-                            </button>
-                          )}
-                        </>
-                      ) : (
-                        <span className="text-white/50 text-sm">No signed credential</span>
-                      )}
-                    </div>
-                  </div>
-                </li>
-              );
-            })}
-          </ul>
+          <div role="status" aria-live="polite" className="cs-muted mt-2">
+            {state.kind === 'loading' && 'Loading portfolio…'}
+            {state.kind === 'ready' && count === 0 && 'This student has no verified certificates yet.'}
+            {state.kind === 'ready' && count > 0 && `${count} verified ${count === 1 ? 'certificate' : 'certificates'}`}
+          </div>
+          {state.kind === 'private' && (
+            <p role="status" className="cs-note mt-4">
+              This portfolio is private or does not exist. Ask the student to turn on their public portfolio, or to send you
+              the verification link of a single certificate.
+            </p>
+          )}
+          {state.kind === 'error' && (
+            <p role="alert" className="cs-note cs-note-bad mt-4">
+              {state.message}
+            </p>
+          )}
+
+          {state.kind === 'ready' && count > 0 && (
+            <>
+              <ul className="cs-sheet mt-6 divide-y divide-rule">
+                {state.certificates.map((cert) => (
+                  <PortfolioRow key={cert.id} cert={cert} check={verify[cert.id]} onCheck={() => void verifyOne(cert)} />
+                ))}
+              </ul>
+              <p className="cs-muted mt-5 max-w-2xl text-sm">
+                The credentials do not have a field for the student&apos;s name. Ask the person who sent you this link to confirm
+                it is theirs.
+              </p>
+            </>
+          )}
+        </div>
+      </main>
+      <Footer />
+    </div>
+  );
+}
+
+function PortfolioRow({ cert, check, onCheck }: { cert: PortfolioCertificate; check?: VerifyState; onCheck: () => void }) {
+  const signed = Boolean(cert.credential?.jws);
+  return (
+    <li className="flex flex-wrap items-center gap-x-5 gap-y-3 p-5">
+      {cert.credential && (check === 'valid' || check === 'invalid') && (
+        <Seal seed={cert.credential.id} size={64} broken={check === 'invalid'} className="shrink-0" />
+      )}
+      <div className="min-w-0 flex-1 basis-56">
+        <p className="break-words font-semibold">{cert.title || 'Untitled certificate'}</p>
+        {cert.institution && <p className="cs-muted break-words">{cert.institution}</p>}
+        <p className="cs-muted text-sm">Date on certificate: {formatDate(cert.date_issued)}</p>
+      </div>
+      <div className="flex flex-wrap items-center gap-3">
+        <div aria-live="polite">
+          {!signed && <span className="cs-muted text-sm">No signed credential</span>}
+          {signed && check === 'checking' && <span className="cs-muted text-sm">Checking…</span>}
+          {check === 'valid' && <span className="cs-status bg-verified-wash text-verified">Signature valid, not revoked</span>}
+          {check === 'invalid' && <span className="cs-status bg-refused-wash text-refused">Not valid</span>}
+          {check === 'unavailable' && <span className="cs-status bg-waiting-wash text-waiting">Could not be checked</span>}
+        </div>
+        {signed && (check === undefined || check === 'unavailable' || check === 'invalid') && (
+          <button type="button" className="cs-btn cs-btn-quiet cs-btn-small" onClick={onCheck}>
+            {check === undefined ? 'Check credential' : 'Check again'}
+          </button>
+        )}
+        {cert.credential && (
+          <a href={`/verify?id=${encodeURIComponent(cert.credential.id)}`} className="cs-link text-sm">
+            Details
+          </a>
         )}
       </div>
-    </div>
+    </li>
   );
 }

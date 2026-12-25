@@ -38,12 +38,13 @@ Wrappers in `src/lib/api/middleware/`:
 
 Important:
 
-- **These wrappers are opt-in. Not every route uses them.** Of the 100 route files, `withRole` is used by 23,
-  `withSuperAdmin` by 14, `withSession` by 13, `recruiterRoute` by 9, `withAuth` by 8 and `withErrorHandler` by none.
+- **These wrappers are opt-in. Not every route uses them.** Of the 82 route files, `withRole` is used by 17,
+  `withSuperAdmin` by 12, `withSession` by 11, `recruiterRoute` by 6, `withAuth` by 7 and `withErrorHandler` by none.
   Routes without a wrapper handle their own errors, and an uncaught exception results in Next.js's default 500 (which
   the `onRequestError` hook below reports).
-- 5xx messages differ by wrapper: `withErrorHandler` (unused), `withAuth` and `withRole` include the error text,
-  `withSession` and `recruiterRoute` return a generic message. New routes should prefer the generic form.
+- `withAuth`, `withRole`, `withSession` and `recruiterRoute` answer an unexpected error with a generic message and log
+  the details; `withErrorHandler` (unused) includes the error text.
+- A page crash caught in the browser is sent to `POST /api/client-error`, which writes it to the server log.
 - The test `tests/security/route-inventory.test.ts` lists every route that has no recognised auth guard.
 
 ## Monitoring

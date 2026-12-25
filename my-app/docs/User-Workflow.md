@@ -53,7 +53,7 @@ Recruiters sign up with any email (`/api/auth/signup/recruiter`) and get a `recr
 `GET /api/auth/approval-status?role=recruiter`; `/waiting` polls `GET /api/recruiter/request-access`) for platform
 approval.
 After that they request access to individual organizations (`/api/recruiter/request-access`) and an organization admin
-approves or revokes (`/api/admin/org/access-requests`, `/api/admin/org/revoke-access`). Approved recruiters search
+approves or revokes (`/api/admin/faculty-approvals`, `/api/admin/org/revoke-access`). Approved recruiters search
 students and verify credentials in the approved organizations, and keep favorites, a pipeline and contacts. What a
 recruiter sees of a student depends on the student's privacy switches (default off). Public verification endpoints
 do not require sign-in.

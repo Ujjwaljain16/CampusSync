@@ -140,18 +140,6 @@ export function rateLimit(
 }
 
 /**
- * Rate limit middleware for API routes
- * Usage: const limiter = await rateLimitMiddleware(userId);
- *        if (!limiter.success) return NextResponse.json(...)
- */
-export async function rateLimitMiddleware(
-  identifier: string,
-  config?: RateLimitConfig
-): Promise<RateLimitResult> {
-  return rateLimit(identifier, config);
-}
-
-/**
  * Preset rate limit configurations
  */
 export const RateLimitPresets = {

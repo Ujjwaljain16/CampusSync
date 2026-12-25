@@ -11,6 +11,7 @@ import {
   isUuid,
   writeAudit,
 } from '@/lib/api';
+import { isPlatformRecruiter } from '@/lib/api/utils/recruiterAccess';
 
 const REVIEWABLE_ROLES = ['faculty', 'recruiter'];
 
@@ -181,6 +182,23 @@ export const POST = withSession(async (request, { user }) => {
     await assertSuperAdmin(user); // platform-level recruiter access
   } else {
     await authorizeOrg(user, { orgId, minRole: 'admin' });
+  }
+
+  if (approval_status === 'approved' && orgId !== null) {
+    const { data: pending, error: pendingError } = await adminClient
+      .from('user_roles')
+      .select('role')
+      .eq('user_id', user_id)
+      .eq('organization_id', orgId)
+      .eq('approval_status', 'pending')
+      .limit(1);
+    if (pendingError) {
+      console.error('[faculty-approvals] lookup failed:', pendingError);
+      return apiError.internal('Failed to update approval status');
+    }
+    if (pending?.[0]?.role === 'recruiter' && !(await isPlatformRecruiter(adminClient, user_id))) {
+      return errorResponse('This recruiter has not been approved on the platform yet', 409);
+    }
   }
 
   // Claim the exact pending row (user, org) with a conditional update

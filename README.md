@@ -4,11 +4,10 @@
 
 # CampusSync
 
-### Multi-tenant campus recruitment with verifiable digital credentials
+### Certificates anyone can check, without calling the university
 
-A platform for universities to validate student achievements, issue
-cryptographically signed credentials, and connect recruiters with
-verified candidates.
+Students upload certificates, faculty compare them with the original, and each
+approved one becomes a signed credential. Change one letter and it stops being valid.
 
 [![CI](https://github.com/Ujjwaljain16/CampusSync/actions/workflows/ci.yml/badge.svg)](https://github.com/Ujjwaljain16/CampusSync/actions/workflows/ci.yml)
 [![Next.js](https://img.shields.io/badge/Next.js-15.5-000000?logo=nextdotjs&logoColor=white)](https://nextjs.org/)
@@ -17,7 +16,7 @@ verified candidates.
 [![Supabase](https://img.shields.io/badge/Supabase-3FCF8E?logo=supabase&logoColor=white)](https://supabase.com/)
 [![License](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-[Preview](#preview) · [Features](#features) · [Architecture](#architecture) · [Credential Verification](#credential-verification) · [Benchmarks](#database-performance) · [Getting Started](#getting-started)
+[Try it](#try-it) · [Preview](#preview) · [Features](#features) · [Architecture](#architecture) · [Credential Verification](#credential-verification) · [Benchmarks](#database-performance) · [Getting Started](#getting-started)
 
 </div>
 
@@ -47,38 +46,49 @@ Upload → Extract → Review → Approve → Sign → Verify → Recruit
 policies, automated tests, database benchmarks, and a standalone
 credential verifier.
 
+## Try it
+
+The whole product runs on your computer with invented data. No account, key or
+database is needed, only Node.js 22.
+
+```bash
+git clone https://github.com/Ujjwaljain16/CampusSync.git
+cd CampusSync/my-app
+npm ci
+npm run demo
+```
+
+Open http://localhost:3100 and sign in with any password:
+
+| Account | What to try |
+|---|---|
+| `faculty@demo.test` | Compare a certificate with its original and approve it |
+| `student@demo.test` | Open the signed credential and copy its verification link |
+| no account | Open that link, type a name, and see whether it matches |
+| `recruiter@demo.test` | Search the students of an institution that granted access |
+| `admin@demo.test`, `platform@demo.test` | Manage people, approvals and institutions |
+
+The demo replaces Supabase with an in-memory stand-in
+([`scripts/demo`](./my-app/scripts/demo)). Pages, API routes, signing and
+verification are the real code. Email and Gemini extraction are off, and the
+stand-in does not enforce Row-Level Security.
+
 ## Preview
 
-![CampusSync application preview](https://github.com/user-attachments/assets/2215fee3-3ac0-4c8f-b8eb-ff49635fce14)
-
-| Platform preview | Application workflow |
+| A sample on the landing page: edit it and the real check fails | Faculty compare the original with the fields and the uploader |
 |---|---|
-| ![CampusSync interface](https://github.com/user-attachments/assets/68fe9b65-0400-404e-a4b6-76833c241d39) | ![CampusSync workflow](https://github.com/user-attachments/assets/365776ff-9902-4b67-b613-b35819277e85) |
+| ![Landing page with an altered sample certificate](./my-app/docs/images/landing-tampered.png) | ![Faculty review desk](./my-app/docs/images/faculty-review.png) |
 
-<details>
-<summary><strong>View the complete screenshot gallery</strong></summary>
+| The student gets a signed credential and a link | An employer checks it, and whether the name matches |
+|---|---|
+| ![Signed credential of a student](./my-app/docs/images/student-credential.png) | ![Public verification page with a name check](./my-app/docs/images/verify-name.png) |
 
-![CampusSync application screen](https://github.com/user-attachments/assets/7165c7d0-a63c-4544-90f4-428abee3f0e6)
+The line pattern is drawn from each credential's id, so every credential has its
+own. It helps people recognise a credential. Only the signature proves anything.
 
-![CampusSync application screen](https://github.com/user-attachments/assets/e6934b5d-c6b8-408a-9711-b36e68709600)
+Printed or saved as a PDF, the code leads back to the live check:
 
-![CampusSync application screen](https://github.com/user-attachments/assets/0156943f-6e78-4a4d-ad3d-3eebbd52e15b)
-
-![CampusSync application screen](https://github.com/user-attachments/assets/81c5f47c-ac9a-47d5-9e0a-b8eadf2234e0)
-
-![CampusSync application screen](https://github.com/user-attachments/assets/6bd9b53e-c107-4662-9aaf-d38b8c3c02a7)
-
-![CampusSync application screen](https://github.com/user-attachments/assets/c955233f-8da1-4a2f-b59a-cc332dfc0942)
-
-![CampusSync application screen](https://github.com/user-attachments/assets/20e8ffda-c656-41ed-96c2-170131375313)
-
-![CampusSync application screen](https://github.com/user-attachments/assets/d7a95f63-d3e6-47b3-a3fb-5a9254614513)
-
-![CampusSync application screen](https://github.com/user-attachments/assets/1e5defe6-8002-48c1-82e4-de5cf8392d7e)
-
-![CampusSync application screen](https://github.com/user-attachments/assets/2eaeb796-fc84-43b7-9b05-c506ad408e75)
-
-</details>
+![Printable certificate with a QR code](./my-app/docs/images/printable-certificate.png)
 
 ## Engineering highlights
 
@@ -87,12 +97,15 @@ credential verifier.
 | Multi-tenancy | Organization-scoped authorization with PostgreSQL Row-Level Security |
 | Authorization | Six application roles with explicit organization membership |
 | Credential issuance | JWS signatures, `did:web` issuer identity, and public verification keys |
+| Name mismatch warning | The server signs the name it read together with the file, so a student cannot edit it out unnoticed |
+| Private name check | An employer types a name and gets yes or no. The credential holds a keyed code, never the name |
 | Independent verification | Standalone Node.js verifier |
+| Browser tests | Approve, share, name check, tamper and revoke, run end to end against the real app |
 | Credential lookup | **1,172 ms → 0.207 ms** median database latency |
 | Pending certificate retrieval | **1.85 ms → 0.476 ms** median database latency |
 | Benchmark dataset | **1,000,006 certificates** across 43 simulated organizations |
 | File access | Private storage with authorized, five-minute signed URLs |
-| API surface | 100 route files containing 134 HTTP handlers |
+| API surface | 82 route files containing 109 HTTP handlers |
 
 The database figures come from controlled PostgreSQL benchmarks using
 seeded data. They measure SQL performance independently of HTTP,
@@ -109,9 +122,12 @@ Supabase API, and frontend latency.
 Students maintain a portfolio of academic and professional achievements.
 
 - Upload certificate images and PDF documents.
-- Review automatically extracted certificate information.
+- Let Google Gemini read the fields and correct them, or type them without sending the file to Google.
 - Track faculty review and approval status.
-- Access issued digital credentials.
+- View, download and share signed credentials.
+- Print a certificate, or save it as a PDF, with a QR code that opens the live check.
+- Add a credential to a LinkedIn profile with the details filled in.
+- See why a certificate was rejected.
 - Manage profile information and privacy preferences.
 - Publish an optional verified-credentials portfolio.
 
@@ -120,16 +136,18 @@ Students maintain a portfolio of academic and professional achievements.
 Faculty members provide the human review stage of credential issuance.
 
 - Review certificate submissions.
-- Inspect original documents alongside extracted information.
-- Approve or reject submitted certificates.
-- Manage verification requests within their organization.
+- Compare the original with the submitted fields and the name of the student who uploaded it.
+- Get a warning when the name Gemini read on the file is not the name on the account.
+- Approve or reject with a reason, one at a time or in bulk, with keyboard shortcuts.
+- Undo an approval, which revokes the credential.
 
 ### Recruiter portal
 
 Recruiters discover candidates through permission-based access to
 participating organizations.
 
-- Search students by institution, skills, and verification status.
+- Search students by name, major, university, graduation year and words in certificate titles.
+- Keep a shortlist, stages and a contact log.
 - Inspect verified achievements.
 - Access multiple approved organizations.
 - Verify credential authenticity and revocation status.
@@ -141,8 +159,9 @@ Administrators manage their institution's users and access policies.
 
 - Manage organization memberships.
 - Approve and delegate roles.
-- Control recruiter access.
-- Review organization activity and audit records.
+- Approve recruiters who ask for access, and revoke it.
+- Manage the email domains that can sign up (platform administrators).
+- Review figures for the organization's certificates and members.
 - Manage administrative permissions.
 
 [Complete user workflows](./my-app/docs/User-Workflow.md)
@@ -223,7 +242,8 @@ an additional enforcement layer for user-session database queries.
 A student uploads a certificate to private storage.
 
 The application sends the document to Google Gemini for structured
-field extraction.
+field extraction. A student can also type the fields; the file is then
+not sent to Google.
 
 | Extracted field | Example |
 |---|---|
@@ -255,8 +275,9 @@ flowchart TD
 
 ### 3. Credential issuance
 
-Once a certificate is approved, the backend can issue a signed
-credential containing the verified achievement.
+Approving a certificate issues a signed credential for it. When
+`HOLDER_NAME_SECRET` is set, the signature also covers a keyed code of the
+student's name, so a checker can test a name without ever being shown one.
 
 The database enforces a maximum of one active credential per
 certificate.
@@ -607,6 +628,8 @@ GEMINI_API_KEY=your-gemini-api-key
 
 # Credential issuer
 VC_ISSUER_JWK=your-private-jwk-json
+# At least 32 random characters; enables the name check on /verify and the mismatch warning
+HOLDER_NAME_SECRET=
 NEXT_PUBLIC_ISSUER_DID=did:web:your-domain.example
 
 # Application
@@ -667,6 +690,9 @@ npm run lint
 # Unit and integration tests
 npm test
 
+# Browser tests against the demo (uses installed Chrome)
+npm run test:e2e
+
 # Test coverage
 npm run test:coverage
 
@@ -706,7 +732,8 @@ CampusSync/
 │   ├── src/                  Next.js application and API handlers
 │   ├── public/               Branding and static assets
 │   ├── tests/                Application and authorization tests
-│   ├── scripts/              Administration and benchmark tooling
+│   ├── e2e/                  Browser tests of the full credential flow
+│   ├── scripts/              Demo, administration and benchmark tooling
 │   ├── supabase/
 │   │   ├── migrations/       Versioned database changes
 │   │   ├── migrate/          Migration tooling

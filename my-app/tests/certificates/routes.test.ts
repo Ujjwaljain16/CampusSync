@@ -1,6 +1,6 @@
 // @vitest-environment node
 /* eslint-disable @typescript-eslint/no-explicit-any */
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { NextRequest } from 'next/server';
 import { createFakeDb, uuid, type FakeDb, type Row } from './fakeSupabase';
 
@@ -9,6 +9,7 @@ const h = vi.hoisted(() => ({
   db: null as any,
   role: 'faculty',
   vcCounter: 0,
+  failSigningFor: null as string | null,
   sendApproved: vi.fn(),
   sendRejected: vi.fn(),
   signed: [] as any[],
@@ -60,6 +61,7 @@ vi.mock('@/lib/envValidator', () => ({
 
 vi.mock('@/lib/vc', () => ({
   signCredential: async (p: any) => {
+    if (p.credential.credentialSubject.certificateId === h.failSigningFor) throw new Error('issuer key missing');
     const vc = {
       '@context': ['https://www.w3.org/2018/credentials/v1'],
       id: `urn:uuid:vc-${++h.vcCounter}`,
@@ -75,12 +77,14 @@ vi.mock('@/lib/vc', () => ({
 }));
 
 import { POST as approvePOST } from '@/app/api/certificates/approve/route';
+import { signConfidence, signRecipient } from '@/lib/recipientName';
+import { checkHolderName } from '@/lib/holderName';
 import { POST as batchPOST } from '@/app/api/certificates/batch-approve/route';
 import { POST as revertPOST } from '@/app/api/certificates/revert-approval/route';
 import { POST as issuePOST } from '@/app/api/certificates/issue/route';
 import { DELETE as deleteDELETE } from '@/app/api/certificates/delete/route';
 import { POST as createPOST } from '@/app/api/certificates/create/route';
-import { POST as bulkVerifyPOST } from '@/app/api/recruiter/bulk-verify/route';
+import { GET as mineGET } from '@/app/api/certificates/mine/route';
 
 // ---- fixtures ----
 const ORG = uuid(100);
@@ -149,6 +153,7 @@ const json = async (res: Response) => ({ status: res.status, body: await res.jso
 
 beforeEach(() => {
   h.vcCounter = 0;
+  h.failSigningFor = null;
   h.signed = [];
   h.audits = [];
   h.sendApproved.mockResolvedValue(true);
@@ -176,6 +181,7 @@ describe('POST /api/certificates/approve', () => {
     // reviewer recorded; verification_status is the only status column (no legacy `status`)
     expect(db.tables.certificates[0]).toMatchObject({ verification_status: 'verified', faculty_id: FACULTY });
     expect(h.sendApproved).toHaveBeenCalledTimes(1);
+    expect(h.sendApproved.mock.calls[0][1]).toMatchObject({ dashboardUrl: 'https://app.test/student/dashboard' });
     expect(h.sendRejected).not.toHaveBeenCalled();
     expect(auditEntries()).toHaveLength(1);
     expect(auditEntries()[0]).toMatchObject({
@@ -363,7 +369,45 @@ describe('POST /api/certificates/batch-approve', () => {
     expect(certStatus(CERT2)).toBe('verified');
     expect(db.tables.certificates.every(c => c.verification_status !== 'approved')).toBe(true);
     expect(db.tables.certificates.every(c => c.faculty_id === FACULTY && !('status' in c))).toBe(true);
-    expect(auditEntries().map(a => a.action)).toEqual(['batch_approve', 'batch_approve']);
+    expect(auditEntries().map(a => a.action).sort()).toEqual(['batch_approve', 'batch_approve', 'issue_vc', 'issue_vc']);
+  });
+
+  it('issues a credential for every certificate it approves', async () => {
+    asFaculty({ certificates: two() });
+    const { status, body } = await json(
+      await batchPOST(req('POST', '/x', { certificateIds: [CERT, CERT2], status: 'verified' }))
+    );
+    expect(status).toBe(200);
+    expect(db.tables.verifiable_credentials.map(v => [v.certificate_id, v.student_id, v.status])).toEqual([
+      [CERT, STUDENT, 'active'],
+      [CERT2, STUDENT, 'active'],
+    ]);
+    expect(body.data.issuanceFailed).toBe(0);
+    expect(body.data.results[0]).toEqual({
+      id: CERT,
+      ok: true,
+      status: 'verified',
+      issuance: { ok: true, reused: false, credentialId: 'urn:uuid:vc-1' },
+    });
+  });
+
+  it('reports an approved certificate whose credential could not be issued and continues (207)', async () => {
+    asFaculty({ certificates: two() });
+    h.failSigningFor = CERT;
+    const { status, body } = await json(
+      await batchPOST(req('POST', '/x', { certificateIds: [CERT, CERT2], status: 'verified' }))
+    );
+    expect(status).toBe(207);
+    expect(body.data).toMatchObject({ total: 2, succeeded: 2, failed: 0, issuanceFailed: 1 });
+    expect(body.data.results[0]).toEqual({
+      id: CERT,
+      ok: true,
+      status: 'verified',
+      issuance: { ok: false, error: 'Failed to sign credential' },
+    });
+    expect(body.data.results[1].issuance.ok).toBe(true);
+    expect(certStatus(CERT)).toBe('verified');
+    expect(db.tables.verifiable_credentials.map(v => v.certificate_id)).toEqual([CERT2]);
   });
 
   it('canonical {status:"rejected"} and alias action:"reject" write "rejected"', async () => {
@@ -374,6 +418,8 @@ describe('POST /api/certificates/batch-approve', () => {
     expect(b.status).toBe(200);
     expect(certStatus(CERT)).toBe('rejected');
     expect(certStatus(CERT2)).toBe('rejected');
+    expect(a.body.data.results[0]).not.toHaveProperty('issuance');
+    expect(h.signed).toEqual([]);
   });
 
   it('per-id results: failures (self-owned, other org, already verified) do not block the rest (207)', async () => {
@@ -436,7 +482,7 @@ describe('POST /api/certificates/revert-approval', () => {
     expect(db.tables.certificates[0]).toMatchObject({ faculty_id: null });
     expect(db.tables.certificates[0]).not.toHaveProperty('status');
     expect(vcStatuses()).toEqual(['revoked', 'revoked']);
-    expect(db.tables.verifiable_credentials[0].revoked_reason).toBe('oops');
+    expect(db.tables.verifiable_credentials[0].revoked_reason).toBe('Approval reverted by reviewer');
     expect(auditEntries()[0]).toMatchObject({ action: 'revert_approval', targetType: 'certificate', targetId: CERT, actorId: FACULTY });
   });
 
@@ -472,6 +518,33 @@ describe('POST /api/certificates/revert-approval', () => {
 });
 
 // ===========================================================================
+describe('binding the student name at approval', () => {
+  const NAMED = { profiles: [{ id: STUDENT, full_name: 'Asha Verma', email: 'asha@campus.test' }], verifiable_credentials: [], audit_logs: [] };
+  const signedSubject = () => h.signed[0].params.credential.credentialSubject;
+  afterEach(() => vi.unstubAllEnvs());
+
+  it('an approval signs a code for the name, never the name', async () => {
+    vi.stubEnv('HOLDER_NAME_SECRET', 'x'.repeat(32));
+    asFaculty({ certificates: [cert()], ...NAMED });
+    expect((await json(await batchPOST(req('POST', '/x', { certificateIds: [CERT], action: 'approve' })))).status).toBe(200);
+    expect(checkHolderName(signedSubject(), 'verma, asha')).toBe('match');
+    expect(checkHolderName(signedSubject(), 'Kabir Nair')).toBe('no_match');
+    expect(JSON.stringify(signedSubject())).not.toMatch(/asha|verma/i);
+  });
+
+  it('a student issuing for themselves cannot bind a name nobody compared', async () => {
+    vi.stubEnv('HOLDER_NAME_SECRET', 'x'.repeat(32));
+    setup(
+      { user_roles: [{ user_id: STUDENT, role: 'student', organization_id: ORG, approval_status: 'approved' }], certificates: [cert({ verification_status: 'verified' })], ...NAMED },
+      { id: STUDENT },
+      'student'
+    );
+    await issuePOST(req('POST', '/x', { certificateId: CERT }));
+    expect(signedSubject().holderCode).toBeUndefined();
+    expect(checkHolderName(signedSubject(), 'Asha Verma')).toBe('unavailable');
+  });
+});
+
 describe('POST /api/certificates/issue', () => {
   const asOwner = (tables: Record<string, Row[]> = {}) =>
     setup(
@@ -509,8 +582,15 @@ describe('POST /api/certificates/issue', () => {
     expect(h.signed[0].params.credential.credentialSubject.title).toBe('Cloud 101');
   });
 
-  it('re-issues after the previous credential was revoked', async () => {
+  it('a student cannot replace a credential that was revoked', async () => {
     asOwner({ verifiable_credentials: [vcRow('vc-old', CERT, 'revoked')] });
+    const { status } = await json(await issuePOST(req('POST', '/x', { certificateId: CERT })));
+    expect(status).toBe(409);
+    expect(db.inserts.verifiable_credentials ?? []).toHaveLength(0);
+  });
+
+  it('a reviewer can issue again after a revocation', async () => {
+    asFaculty({ certificates: [cert({ verification_status: 'verified' })], verifiable_credentials: [vcRow('vc-old', CERT, 'revoked')] });
     const { status, body } = await json(await issuePOST(req('POST', '/x', { certificateId: CERT })));
     expect(status).toBe(201);
     expect(body.data.id).not.toBe('vc-old');
@@ -707,10 +787,51 @@ describe('POST /api/certificates/create', () => {
     });
   });
 
-  it('normalises an empty OCR date to a real date', async () => {
+  it('stores the name read from the file only with a proof for that same file', async () => {
+    vi.stubEnv('HOLDER_NAME_SECRET', 'x'.repeat(32));
+    const path = `${STUDENT}/1700_cert.pdf`;
+    const reading = signRecipient(path, 'Kabir Nair');
+    const stored = async (recipientReading: unknown) => {
+      asStudentWithProfile();
+      expect((await createPOST(req('POST', '/x', { publicUrl: good, ocr: { title: 'T', date_issued: '2024-01-02' }, recipientReading }))).status).toBe(201);
+      return db.inserts.certificates[0].verification_details;
+    };
+    expect(await stored(reading)).toEqual({ recipient: reading });
+    expect(await stored({ ...reading, name: 'Asha Verma' })).toBeUndefined();
+    expect(await stored(signRecipient(`${STUDENT}/other.pdf`, 'Asha Verma'))).toBeUndefined();
+    expect(await stored(undefined)).toBeUndefined();
+    vi.unstubAllEnvs();
+  });
+
+  it('accepts a submission when HOLDER_NAME_SECRET is not set', async () => {
+    vi.stubEnv('HOLDER_NAME_SECRET', '');
     asStudentWithProfile();
-    await createPOST(req('POST', '/x', { publicUrl: good, ocr: { title: 'T', date_issued: '' } }));
-    expect(db.inserts.certificates[0].date_issued).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+    const body = { publicUrl: good, ocr: { title: 'T', date_issued: '2024-01-02' }, recipientReading: null, confidenceReading: null };
+    expect((await createPOST(req('POST', '/x', body))).status).toBe(201);
+    expect(db.inserts.certificates[0].confidence_score).toBeNull();
+    vi.unstubAllEnvs();
+  });
+
+  it('stores the confidence only with a proof for that same file', async () => {
+    vi.stubEnv('HOLDER_NAME_SECRET', 'x'.repeat(32));
+    const reading = signConfidence(`${STUDENT}/1700_cert.pdf`, 0.8);
+    const stored = async (confidenceReading: unknown) => {
+      asStudentWithProfile();
+      const ocr = { title: 'T', date_issued: '2024-01-02', confidence: 1 };
+      expect((await createPOST(req('POST', '/x', { publicUrl: good, ocr, confidenceReading }))).status).toBe(201);
+      return db.inserts.certificates[0].confidence_score;
+    };
+    expect(await stored(reading)).toBe(0.8);
+    expect(await stored({ ...reading, value: 1 })).toBeNull();
+    expect(await stored(signConfidence(`${STUDENT}/other.pdf`, 0.8))).toBeNull();
+    expect(await stored(undefined)).toBeNull();
+    vi.unstubAllEnvs();
+  });
+
+  it.each(['', undefined, '2024-02-31', 'last week', 20240102])('asks for a real date instead of %s', async (date_issued) => {
+    asStudentWithProfile();
+    expect((await createPOST(req('POST', '/x', { publicUrl: good, ocr: { title: 'T', date_issued } }))).status).toBe(400);
+    expect(db.inserts.certificates ?? []).toHaveLength(0);
   });
 
   const VICTIM = uuid(77);
@@ -747,12 +868,95 @@ describe('POST /api/certificates/create', () => {
 });
 
 // ===========================================================================
-describe('POST /api/recruiter/bulk-verify (retired)', () => {
-  it('returns 410 and never touches the database', async () => {
-    setup({ certificates: [cert()], user_roles: [] }, { id: uuid(5) }, 'recruiter');
-    const res = await bulkVerifyPOST();
-    expect(res.status).toBe(410);
-    expect(db.log).toEqual([]);
-    expect(certStatus()).toBe('pending');
+describe('GET /api/certificates/mine', () => {
+  const OTHER = uuid(3);
+  const OTHER_CERT = uuid(20);
+  const rejection = (certId: string, reason: string | null, created: string, over: Row = {}): Row => ({
+    actor_id: FACULTY,
+    target_type: 'certificate',
+    target_id: certId,
+    action: 'manual_reject',
+    details: { reason, previous_status: 'pending' },
+    created_at: created,
+    ...over,
+  });
+  const asOwner = (tables: Record<string, Row[]> = {}) =>
+    setup(
+      {
+        user_roles: [{ user_id: STUDENT, role: 'student', organization_id: ORG, approval_status: 'approved' }],
+        certificates: [
+          cert({ verification_status: 'verified', created_at: '2025-01-02' }),
+          cert({ id: CERT2, verification_status: 'rejected', created_at: '2025-01-01' }),
+        ],
+        verifiable_credentials: [],
+        audit_logs: [],
+        ...tables,
+      },
+      { id: STUDENT },
+      'student'
+    );
+  const mine = async () => json(await mineGET(req('GET', '/api/certificates/mine')));
+
+  it('returns the active credential and the latest rejection reason, with one query each', async () => {
+    asOwner({
+      verifiable_credentials: [
+        { ...vcRow('vc-old', CERT, 'revoked'), issuance_date: '2025-01-01T00:00:00.000Z' },
+        { ...vcRow('vc-live', CERT), issuance_date: '2025-02-01T00:00:00.000Z' },
+      ],
+      audit_logs: [
+        rejection(CERT2, 'Blurry scan', '2025-01-05'),
+        rejection(CERT2, 'Name does not match', '2025-01-09', { action: 'batch_reject' }),
+      ],
+    });
+    const { status, body } = await mine();
+    expect(status).toBe(200);
+    expect(body.data.map((c: any) => [c.id, c.credential, c.rejection_reason])).toEqual([
+      [CERT, { id: 'vc-live', issued_at: '2025-02-01T00:00:00.000Z' }, null],
+      [CERT2, null, 'Name does not match'],
+    ]);
+    expect(JSON.stringify(body)).not.toContain(FACULTY);
+    expect(db.log.filter(l => l === 'select:verifiable_credentials')).toHaveLength(1);
+    expect(db.log.filter(l => l === 'select:audit_logs')).toHaveLength(1);
+  });
+
+  it('never leaks another student\'s credential or rejection reason', async () => {
+    asOwner({
+      certificates: [
+        cert({ verification_status: 'verified' }),
+        cert({ id: CERT2, verification_status: 'rejected' }),
+        cert({ id: OTHER_CERT, student_id: OTHER, verification_status: 'rejected' }),
+      ],
+      verifiable_credentials: [
+        { ...vcRow('vc-foreign', OTHER_CERT), student_id: OTHER },
+        // even one that points at this student's certificate
+        { ...vcRow('vc-foreign-2', CERT), student_id: OTHER },
+      ],
+      audit_logs: [rejection(OTHER_CERT, 'private reason of someone else', '2025-01-09')],
+    });
+    const { status, body } = await mine();
+    expect(status).toBe(200);
+    expect(body.data.map((c: any) => [c.id, c.credential, c.rejection_reason])).toEqual([
+      [CERT, null, null],
+      [CERT2, null, null],
+    ]);
+    expect(JSON.stringify(body)).not.toMatch(/vc-foreign|private reason/);
+  });
+
+  it('does not show an old reason after a newer rejection without one, or once no longer rejected', async () => {
+    asOwner({
+      audit_logs: [
+        rejection(CERT, 'since approved', '2025-01-01'),
+        rejection(CERT2, 'outdated', '2025-01-01'),
+        rejection(CERT2, null, '2025-01-02'),
+      ],
+    });
+    const { body } = await mine();
+    expect(body.data.map((c: any) => c.rejection_reason)).toEqual([null, null]);
+  });
+
+  it('fails instead of reporting "no credential" when credentials cannot be read', async () => {
+    asOwner();
+    db.errors['select:verifiable_credentials'] = 'db down';
+    expect((await mine()).status).toBe(500);
   });
 });

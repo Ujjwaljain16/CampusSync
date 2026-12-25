@@ -72,15 +72,3 @@ export function parseCertificateFileUrl(
 
   return { bucket: urlBucket, userId, fileName, path: `${userId}/${fileName}` };
 }
-
-/**
- * Normalise an OCR `date_issued` value: empty / whitespace / unparseable values
- * fall back to today (YYYY-MM-DD, UTC).
- */
-export function normalizeDateIssued(value: unknown, now: Date = new Date()): string {
-  if (typeof value === 'string') {
-    const trimmed = value.trim();
-    if (trimmed && !Number.isNaN(Date.parse(trimmed))) return trimmed;
-  }
-  return now.toISOString().slice(0, 10);
-}

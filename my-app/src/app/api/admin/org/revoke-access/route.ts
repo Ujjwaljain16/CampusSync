@@ -8,7 +8,8 @@ import { withSession, apiError, resolveAdminOrg, isUuid, writeAudit } from '@/li
  * Revoke a recruiter's access to the caller's organization. Recruiter data
  * routes read approved per-org `user_roles` rows, so revoking = flipping that
  * row to approval_status='denied' (the database has no 'revoked' status).
- * Body: { recruiterId, reason? }
+ * approved_at holds the time of the latest decision, as it does for a denial.
+ * Body: { recruiterId, reason? }; organization_id query parameter required for super admins
  */
 export const POST = withSession(async (request, { user }) => {
   let body: { recruiterId?: unknown; reason?: unknown };
@@ -25,6 +26,10 @@ export const POST = withSession(async (request, { user }) => {
 
   const requestedOrg = request.headers.get('X-Organization-ID') || new URL(request.url).searchParams.get('organization_id');
   const scope = await resolveAdminOrg(user, requestedOrg, 'admin');
+  if (scope.isSuperAdmin && !scope.requested) {
+    // The fallback is merely the oldest organization, not one the caller chose
+    return apiError.badRequest('organization_id is required for platform administrators');
+  }
   const admin = await createSupabaseAdminClient();
 
   const now = new Date().toISOString();
@@ -34,6 +39,7 @@ export const POST = withSession(async (request, { user }) => {
       approval_status: 'denied',
       approval_notes: reason || 'Access revoked by organization admin',
       approved_by: user.id,
+      approved_at: now,
       updated_at: now,
     })
     .eq('user_id', recruiterId)

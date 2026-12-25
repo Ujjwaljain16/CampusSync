@@ -1,12 +1,20 @@
 import { NextRequest } from 'next/server';
 import { withRole, success, apiError, resolveAdminOrg, rankOf } from '@/lib/api';
-import { createSupabaseServerClient } from '@/lib/supabaseServer';
+import { createSupabaseAdminClient, createSupabaseServerClient } from '@/lib/supabaseServer';
+
+const MAX_LIMIT = 100;
+
+/** Positive whole number from a query parameter, or the fallback. */
+function positiveInt(value: string | null, fallback: number): number {
+  const n = Number(value);
+  return Number.isSafeInteger(n) && n > 0 ? n : fallback;
+}
 
 export const GET = withRole(['faculty', 'admin', 'org_admin', 'super_admin'], async (req: NextRequest, { user }) => {
   const supabase = await createSupabaseServerClient();
   const url = new URL(req.url);
-  const page = parseInt(url.searchParams.get('page') || '1');
-  const limit = parseInt(url.searchParams.get('limit') || '20');
+  const page = positiveInt(url.searchParams.get('page'), 1);
+  const limit = Math.min(positiveInt(url.searchParams.get('limit'), 20), MAX_LIMIT);
   const offset = (page - 1) * limit;
 
   // Resolve the organization from the caller's APPROVED roles (a user may hold several rows).
@@ -14,7 +22,6 @@ export const GET = withRole(['faculty', 'admin', 'org_admin', 'super_admin'], as
   const scope = await resolveAdminOrg(user, requestedOrg, 'faculty');
   const organizationId = scope.organizationId;
 
-  console.log('[Approval History API] Fetching history for org:', organizationId, 'page:', page, 'limit:', limit);
 
   // Get approval history filtered by organization
   const { data: approvals, error: approvalsError } = await supabase
@@ -39,10 +46,6 @@ export const GET = withRole(['faculty', 'admin', 'org_admin', 'super_admin'], as
     throw apiError.internal('Failed to fetch approval history');
   }
 
-  console.log('[Approval History API] Query returned:', approvals?.length || 0, 'approvals');
-  if (approvals && approvals.length > 0) {
-    console.log('[Approval History API] First approval:', approvals[0]);
-  }
 
   // Get certificate details for each approval
   const certificateIds = approvals?.map(a => a.target_id).filter(Boolean) || [];
@@ -72,15 +75,24 @@ export const GET = withRole(['faculty', 'admin', 'org_admin', 'super_admin'], as
   // Create a map for quick certificate lookup
   const certMap = new Map(certificates.map(cert => [cert.id, cert]));
 
-  // Get revert actions for the certificates to check if any approvals were reverted
-  const { data: reverts } = await supabase
-    .from('audit_logs')
-    .select('target_id, created_at')
-    .eq('action', 'revert_approval')
-    .in('target_id', certificateIds);
-
-  // Create a map of certificate IDs to their latest revert timestamp
-  const revertMap = new Map(reverts?.map(r => [r.target_id, r.created_at]) || []);
+  // Latest revert per certificate. Service role: a reviewer cannot read a colleague's audit rows, and
+  // the ids come from this organization's own history.
+  const revertMap = new Map<string, string>();
+  if (certificateIds.length > 0) {
+    const admin = await createSupabaseAdminClient();
+    const { data: reverts, error: revertsError } = await admin
+      .from('audit_logs')
+      .select('target_id, created_at')
+      .eq('organization_id', organizationId)
+      .eq('action', 'revert_approval')
+      .in('target_id', certificateIds)
+      .order('created_at', { ascending: true });
+    if (revertsError) {
+      console.error('Error fetching reverts:', revertsError);
+      throw apiError.internal('Failed to fetch approval history');
+    }
+    for (const r of reverts ?? []) revertMap.set(r.target_id, r.created_at);
+  }
 
   // Get total count for pagination (filtered by organization)
   const { count, error: countError } = await supabase
@@ -140,10 +152,6 @@ export const GET = withRole(['faculty', 'admin', 'org_admin', 'super_admin'], as
     };
   }) || [];
 
-  console.log('[Approval History API] Raw approvals count:', approvals?.length || 0);
-  console.log('[Approval History API] Formatted approvals count:', formattedApprovals.length);
-  console.log('[Approval History API] Total count:', count);
-  console.log('[Approval History API] Sample approval:', formattedApprovals[0]);
 
   return success({
     approvals: formattedApprovals,

@@ -16,22 +16,39 @@ In the routes the cheap in-memory check runs first, then the global one.
 
 | scope | route | key | limit |
 |---|---|---|---|
-| `complete-login` | `POST /api/auth/complete-login` | client | 60 / 1 min (generous: campus networks share addresses) |
+| `login` | `POST /api/auth/login` | client | 200 / 5 min |
+| `login-client-email` | same route | client and e-mail address | 10 / 15 min |
+| `login-email` | same route | e-mail address | 30 / 5 min |
 | `signup` | `POST /api/auth/signup/recruiter`, `/student-faculty` | client | 10 / 15 min |
 | `check-email` | `POST /api/auth/check-email` | client | 20 / 1 min |
 | `validate-email` | `POST /api/auth/validate-email` | client | 20 / 1 min |
-| `check-user-exists` | `POST /api/auth/check-user-exists` | client | 10 / 1 min |
 | `resend-confirmation` | `POST /api/auth/resend-confirmation` | client | 5 / 10 min |
 | `resend-confirmation-email` | same route | e-mail address | 3 / 10 min |
+| `cert-verify` | `POST /api/certificates/verify` | client | 30 / 1 min |
+| `client-error` | `POST /api/client-error` | client | 5 / 1 min |
 | `ocr-gemini`, `ocr-gemini-daily` | `POST /api/certificates/ocr-gemini` | user id | 6 / 1 min and 50 / 24 h |
+| `vcs-check-name` | `POST /api/vcs/check-name` | client | 10 / 1 min |
+| `vcs-check-name-credential` | `POST /api/vcs/check-name` | credential | 30 / 1 h |
 | `vcs-verify` | `GET /api/vcs/verify` | client | 30 / 1 min |
 | `public-portfolio` | `GET /api/public/portfolio/[userId]` | client | 30 / 1 min |
 | `sd-issue` | `POST /api/credentials/sd/issue` | user id | 10 / 1 min |
 | `sd-verify` | `POST /api/credentials/sd/verify` | client | 30 / 1 min |
 
-"Client" is the identity the in-memory limiter uses (`getClientIp`: `x-vercel-forwarded-for`, then `x-real-ip`, then the first `x-forwarded-for` entry). The password-reset routes (`/api/auth/password-reset/*`) and `/api/auth/login` are limited by the in-memory limiter only; they are not wired to the global limiter.
+"Client" is the identity the in-memory limiter uses (`getClientIp`: `x-vercel-forwarded-for`, then `x-real-ip`, then the first `x-forwarded-for` entry). The password-reset routes (`/api/auth/password-reset/*`) are limited by the in-memory limiter only; they are not wired to the global limiter.
 
 Windows are fixed and aligned to the epoch (`floor(now / window) * window`), so a client can burst up to twice the limit across a window boundary; that is the accepted trade-off for a single atomic upsert.
+
+## Login
+
+Every attempt counts, successful or not. The three counters are checked in the order of the table, and an attempt refused by one never reaches the next.
+
+* **Client, 200 / 5 min.** A campus often shares one public address, so this has to let a lecture hall sign in at once. It only stops bulk password spraying. The window is short because someone on the same network could use it up for everybody.
+* **Client and e-mail address, 10 / 15 min.** This is the brake on guessing. It is strict because it affects one client on one account only: it cannot keep the owner out from another address.
+* **E-mail address, 30 / 5 min.** This limits guessing spread over many addresses, to about 8,600 attempts a day on one account. One client is refused after 10 attempts and cannot use it up alone: it takes three addresses to fill one window and nine to keep filling it. The owner is then refused for at most five minutes at a time.
+
+What remains: an attacker with nine or more addresses can keep refilling the `login-email` window and so keep the owner from signing in with a password for as long as the attack lasts, and an attacker on the victim's own network shares the victim's client counters. Google sign-in does not pass through this route.
+
+The limiter answers before the account is looked up, so a `429` has the same status and body whether or not the account exists. The e-mail address is trimmed and lower-cased, and stored only as part of the hashed key.
 
 ## Table and function
 
@@ -80,4 +97,5 @@ Use it only on the few endpoints where a shared counter matters (each call is on
 
 * Fixed windows (burst up to 2x across a boundary).
 * Fail open means a database outage disables the global part; the in-memory limiter keeps working per instance.
+* An IPv6 client can change address within its own network, and each address counts as a new client.
 * Client identity is only as trustworthy as the proxy headers (see `getClientIp`).

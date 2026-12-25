@@ -58,6 +58,7 @@ export interface CredentialSubject {
   institution: string;
   dateIssued: string; // ISO8601
   description?: string;
+  holderCode?: string; // keyed code of the student's name, see lib/holderName
 }
 
 export interface DataIntegrityProof {

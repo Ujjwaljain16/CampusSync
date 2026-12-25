@@ -58,7 +58,7 @@ describe('UI never links to a storage URL', () => {
   });
 
   it('the pages that used to link file_url use CertificateFileLink', () => {
-    for (const page of ['src/app/student/dashboard/page.tsx', 'src/app/faculty/dashboard/page.tsx', 'src/app/faculty/flagged/page.tsx']) {
+    for (const page of ['src/app/student/dashboard/page.tsx', 'src/app/faculty/dashboard/page.tsx']) {
       expect(readFileSync(join(ROOT, page), 'utf8')).toContain('<CertificateFileLink');
     }
   });

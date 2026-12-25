@@ -7,10 +7,28 @@
  */
 
 import type { SupabaseClient } from '@supabase/supabase-js';
+import { apiError } from './response';
 
 export interface AccessRequestOutcome {
   status: number;
   body: Record<string, unknown>;
+}
+
+/** Access to an organization has no effect until the recruiter is also approved on the platform. */
+export async function isPlatformRecruiter(admin: Pick<SupabaseClient, 'from'>, userId: string): Promise<boolean> {
+  const { data, error } = await admin
+    .from('user_roles')
+    .select('user_id')
+    .eq('user_id', userId)
+    .eq('role', 'recruiter')
+    .eq('approval_status', 'approved')
+    .is('organization_id', null)
+    .limit(1);
+  if (error) {
+    console.error('[recruiter-access] platform lookup failed:', error);
+    throw apiError.internal('Failed to verify the recruiter');
+  }
+  return (data ?? []).length > 0;
 }
 
 export async function createRecruiterAccessRequest(

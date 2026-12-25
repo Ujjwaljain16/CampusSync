@@ -22,11 +22,13 @@ export async function GET() {
       );
     }
 
-    const { data: roleRows } = await supabase
+    const { data: roleRows, error: roleError } = await supabase
       .from('user_roles')
       .select('role, organization_id, approval_status, created_at')
       .eq('user_id', user.id)
       .order('created_at', { ascending: true });
+
+    if (roleError) throw roleError;
 
     const rows = (roleRows ?? []) as RoleRow[];
     const roleData = pickHighestRow(rows.filter((r) => isApprovedRow(r))) ?? pickHighestRow(rows);
@@ -50,7 +52,7 @@ export async function GET() {
   } catch (error: unknown) {
     console.error('[AUTH-ME] Error:', error);
     return NextResponse.json(
-      { error: error instanceof Error ? error.message : 'Internal server error' },
+      { error: 'Internal server error' },
       { status: 500 }
     );
   }

@@ -73,7 +73,7 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
 
 function ToastContainer({ toasts, onDismiss }: { toasts: ToastProps[]; onDismiss: (id: string) => void }) {
   return (
-    <div className="fixed top-0 right-0 z-[9999] flex flex-col gap-2 p-4 pointer-events-none max-w-md w-full">
+    <div role="status" aria-live="polite" className="print:hidden fixed top-0 right-0 z-[9999] flex flex-col gap-2 p-4 pointer-events-none max-w-md w-full">
       {toasts.map((toast) => (
         <Toast key={toast.id} {...toast} onClose={() => toast.id && onDismiss(toast.id)} />
       ))}
@@ -82,26 +82,26 @@ function ToastContainer({ toasts, onDismiss }: { toasts: ToastProps[]; onDismiss
 }
 
 const variantStyles: Record<ToastVariant, string> = {
-  default: 'bg-gray-800 border-gray-700 text-white',
-  success: 'bg-green-500/10 border-green-500/30 text-green-300',
-  error: 'bg-red-500/10 border-red-500/30 text-red-300',
-  warning: 'bg-yellow-500/10 border-yellow-500/30 text-yellow-300',
-  info: 'bg-blue-500/10 border-blue-500/30 text-blue-300',
+  default: 'border-l-ink',
+  success: 'border-l-verified',
+  error: 'border-l-refused',
+  warning: 'border-l-waiting',
+  info: 'border-l-action',
 };
 
 const variantIcons: Record<ToastVariant, React.ReactNode> = {
   default: null,
-  success: <CheckCircle className="w-5 h-5 text-green-400" />,
-  error: <AlertCircle className="w-5 h-5 text-red-400" />,
-  warning: <AlertTriangle className="w-5 h-5 text-yellow-400" />,
-  info: <Info className="w-5 h-5 text-blue-400" />,
+  success: <CheckCircle className="w-5 h-5 text-verified" />,
+  error: <AlertCircle className="w-5 h-5 text-refused" />,
+  warning: <AlertTriangle className="w-5 h-5 text-waiting" />,
+  info: <Info className="w-5 h-5 text-action" />,
 };
 
 function Toast({ title, description, variant = 'default', onClose }: ToastProps) {
   return (
     <div
       className={cn(
-        'pointer-events-auto w-full rounded-xl border p-4 shadow-lg backdrop-blur-xl animate-in slide-in-from-top-2 fade-in duration-300',
+        'pointer-events-auto w-full rounded border border-l-4 border-rule bg-sheet p-4 text-ink shadow-lg',
         variantStyles[variant]
       )}
     >
@@ -120,7 +120,8 @@ function Toast({ title, description, variant = 'default', onClose }: ToastProps)
         {onClose && (
           <button
             onClick={onClose}
-            className="flex-shrink-0 rounded-lg p-1 hover:bg-white/10 transition-colors"
+            className="flex-shrink-0 rounded p-1 hover:bg-paper"
+            aria-label="Dismiss"
           >
             <X className="w-4 h-4" />
           </button>

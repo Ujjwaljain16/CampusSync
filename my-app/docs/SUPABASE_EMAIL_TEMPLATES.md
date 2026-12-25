@@ -89,3 +89,14 @@ All Supabase email templates must use the **PKCE flow format** with `token_hash`
 - ✅ Link to `/auth/confirm`
 
 ---
+
+---
+
+## Invite user
+
+Used by `POST /api/admin/invite`. Opening the link activates the invited role and asks for a password.
+
+```html
+<h2>You have been invited to CampusSync</h2>
+<p><a href="{{ .SiteURL }}/auth/confirm?token_hash={{ .TokenHash }}&type=invite">Accept the invitation</a></p>
+```

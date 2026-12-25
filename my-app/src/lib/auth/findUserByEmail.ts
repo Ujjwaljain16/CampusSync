@@ -1,28 +1,38 @@
 /**
  * Look up a Supabase auth user by email.
  *
- * `auth.admin.listUsers()` is paginated (50 users per page by default), so using
- * it without pagination as a "does this user exist" lookup silently breaks once
- * the user base grows. This helper walks the pages (bounded) until the email is
- * found. Prefer a direct lookup if/when Supabase exposes `getUserByEmail`.
+ * The Auth admin API has no lookup by email, so the database function `auth_user_id_by_email`
+ * (service role only) resolves the id. Where that function is not installed yet, the paginated
+ * user list is scanned instead, up to a fixed number of pages.
  */
 import type { SupabaseClient, User } from '@supabase/supabase-js';
 
 export const FIND_USER_PAGE_SIZE = 1000;
 export const FIND_USER_MAX_PAGES = 20;
 
-type AdminListClient = Pick<SupabaseClient, 'auth'>;
+type AdminClient = Pick<SupabaseClient, 'auth' | 'rpc'>;
+
+const FUNCTION_MISSING = new Set(['42883', 'PGRST202']);
 
 /**
- * @returns the matching user, or null when not found within the bounded scan.
- * @throws the Supabase error when a listUsers call fails (callers decide how to respond).
+ * @returns the matching user, or null when there is none.
+ * @throws the Supabase error when a lookup fails (callers decide how to respond).
  */
 export async function findAuthUserByEmail(
-  adminClient: AdminListClient,
+  adminClient: AdminClient,
   email: string
 ): Promise<User | null> {
   const target = (email ?? '').trim().toLowerCase();
   if (!target) return null;
+
+  const { data: userId, error: lookupError } = await adminClient.rpc('auth_user_id_by_email', { p_email: target });
+  if (!lookupError) {
+    if (!userId) return null;
+    const { data, error } = await adminClient.auth.admin.getUserById(userId as string);
+    if (error) throw error;
+    return data.user;
+  }
+  if (!FUNCTION_MISSING.has(lookupError.code)) throw lookupError;
 
   for (let page = 1; page <= FIND_USER_MAX_PAGES; page++) {
     const { data, error } = await adminClient.auth.admin.listUsers({

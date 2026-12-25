@@ -50,12 +50,6 @@ beforeEach(() => {
 });
 
 describe('global limiter wiring', () => {
-  it('auth/complete-login', async () => {
-    const { POST } = await import('@/app/api/auth/complete-login/route');
-    await expectBlocked(await POST(post('/api/auth/complete-login', { access_token: 'a', refresh_token: 'b' })));
-    expect(enforceGlobalRateLimit).toHaveBeenCalledWith(expect.anything(), 'complete-login', { limit: 60, windowSeconds: 60 });
-  });
-
   it('auth/signup (recruiter and student-faculty share the signup scope)', async () => {
     const recruiter = await import('@/app/api/auth/signup/recruiter/route');
     const studentFaculty = await import('@/app/api/auth/signup/student-faculty/route');
@@ -65,14 +59,12 @@ describe('global limiter wiring', () => {
     expect(enforceGlobalRateLimit.mock.calls[0][2]).toEqual({ limit: 10, windowSeconds: 900 });
   });
 
-  it('auth e-mail checks: check-email, validate-email, check-user-exists', async () => {
+  it('auth e-mail checks: check-email, validate-email', async () => {
     const checkEmail = await import('@/app/api/auth/check-email/route');
     const validateEmail = await import('@/app/api/auth/validate-email/route');
-    const userExists = await import('@/app/api/auth/check-user-exists/route');
     await expectBlocked(await checkEmail.POST(post('/api/auth/check-email', { email: 'a@b.test' })));
     await expectBlocked(await validateEmail.POST(post('/api/auth/validate-email', { email: 'a@b.test' })));
-    await expectBlocked(await userExists.POST(post('/api/auth/check-user-exists', { email: 'a@b.test' })));
-    expect(scopesCalled()).toEqual(['check-email', 'validate-email', 'check-user-exists']);
+    expect(scopesCalled()).toEqual(['check-email', 'validate-email']);
   });
 
   it('auth/resend-confirmation: per client, then per e-mail address (identifier passed in clear, hashed inside the limiter)', async () => {
@@ -85,11 +77,48 @@ describe('global limiter wiring', () => {
     expect(enforceGlobalRateLimit.mock.calls[1][2]).toEqual({ limit: 3, windowSeconds: 600 });
   });
 
-  it('certificates/ocr-gemini: per-minute then daily, keyed by user id, after the authorization checks', async () => {
+  it('auth/login: per client, then per client and e-mail address, then per e-mail address', async () => {
+    const { POST } = await import('@/app/api/auth/login/route');
+    const login = (client: string) =>
+      new NextRequest('http://localhost/api/auth/login', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-real-ip': client },
+        body: JSON.stringify({ email: '  Someone@Example.test ', password: 'pw' }),
+      });
+    enforceGlobalRateLimit.mockImplementationOnce(async () => null).mockImplementationOnce(async () => null);
+    await expectBlocked(await POST(login('10.78.0.1')));
+    expect(enforceGlobalRateLimit.mock.calls.map((c) => c.slice(1))).toEqual([
+      ['login', { limit: 200, windowSeconds: 300 }, undefined],
+      ['login-client-email', { limit: 10, windowSeconds: 900 }, '10.78.0.1|someone@example.test'],
+      ['login-email', { limit: 30, windowSeconds: 300 }, 'someone@example.test'],
+    ]);
+  });
+
+  it('auth/login: an attempt refused for its client does not count against the account', async () => {
+    const { POST } = await import('@/app/api/auth/login/route');
+    enforceGlobalRateLimit.mockImplementationOnce(async () => null);
+    await expectBlocked(await POST(post('/api/auth/login', { email: 'a@b.test', password: 'pw' })));
+    expect(scopesCalled()).toEqual(['login', 'login-client-email']);
+  });
+
+  it('certificates/ocr-gemini: per-minute first, daily once the file is accepted, keyed by user id', async () => {
     getServerUserWithRole.mockResolvedValue({ user: { id: 'wired-user-1' }, role: 'student', approvalStatus: 'approved', organizationId: 'org-1' });
     const { POST } = await import('@/app/api/certificates/ocr-gemini/route');
     enforceGlobalRateLimit.mockImplementationOnce(async () => null);
-    await expectBlocked(await POST(post('/api/certificates/ocr-gemini') as never));
+    const send = async (bytes: number[]) => {
+      const form = new FormData();
+      form.append('file', new File([new Uint8Array(bytes)], 'cert.png', { type: 'image/png' }));
+      const probe = new Request('http://localhost/api/certificates/ocr-gemini', { method: 'POST', body: form });
+      const raw = await probe.arrayBuffer();
+      const headers = { 'content-type': probe.headers.get('content-type') ?? '', 'content-length': String(raw.byteLength) };
+      return POST(new Request(probe.url, { method: 'POST', headers, body: raw }) as never);
+    };
+    expect((await send([1, 2, 3])).status).toBe(400);
+    expect(scopesCalled()).toEqual(['ocr-gemini']);
+
+    enforceGlobalRateLimit.mockClear();
+    enforceGlobalRateLimit.mockImplementationOnce(async () => null);
+    await expectBlocked(await send([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4]));
     expect(scopesCalled()).toEqual(['ocr-gemini', 'ocr-gemini-daily']);
     expect(enforceGlobalRateLimit.mock.calls[0][2]).toEqual({ limit: 6, windowSeconds: 60 });
     expect(enforceGlobalRateLimit.mock.calls[1][2]).toEqual({ limit: 50, windowSeconds: 86400 });
@@ -102,6 +131,14 @@ describe('global limiter wiring', () => {
     const res = await POST(post('/api/certificates/ocr-gemini') as never);
     expect(res.status).toBe(403);
     expect(enforceGlobalRateLimit).not.toHaveBeenCalled();
+  });
+
+  it('vcs/check-name: per client, then per credential', async () => {
+    const { POST } = await import('@/app/api/vcs/check-name/route');
+    enforceGlobalRateLimit.mockImplementationOnce(async () => null);
+    await expectBlocked(await POST(post('/api/vcs/check-name', { vcId: 'urn:uuid:a', name: 'Asha Verma' })));
+    expect(scopesCalled()).toEqual(['vcs-check-name', 'vcs-check-name-credential']);
+    expect(enforceGlobalRateLimit.mock.calls[1][3]).toBe('urn:uuid:a');
   });
 
   it('vcs/verify', async () => {

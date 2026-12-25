@@ -1,7 +1,7 @@
 # CampusSync architecture
 
 A short, code-derived description of the system as it exists. Counts below were taken from the source tree
-(100 API route files under `src/app/api` exporting 134 HTTP handlers, 39 `page.tsx` files, 17 tables referenced
+(82 API route files under `src/app/api` exporting 109 HTTP handlers, 37 `page.tsx` files, 17 tables referenced
 through `.from('...')` or the status-list constant, 13 of them core; the optional rate-limit table `rate_limits` is
 reached only through an RPC). Anything not listed here is not implemented.
 
@@ -21,10 +21,10 @@ reached only through an RPC). Anything not listed here is not implemented.
 | Path | Contents |
 |------|----------|
 | `src/app/` | Pages (`page.tsx`), layouts and `api/` route handlers. Sections: `admin`, `faculty`, `student`, `recruiter`, `organizations`, `login`, `signup`, `onboarding`, `waiting`, `reset-password`, `public`, `setup`, `verify`, `transparency`, `dashboard`, plus `auth/confirm` (email confirmation) and `.well-known/` (`did.json`, `jwks.json`). |
-| `src/app/api/` | 100 `route.ts` files: `admin` (17, including `admin/vcs/resign`), `recruiter` (14), `auth` (19, including `login`, `signout` and `password-reset/{request,verify,update}`), `certificates` (13, including `[id]/file`), `v2` (11, super-admin organization management and org context), `transparency` (4), and smaller groups (`analytics`, `credentials/sd`, `health`, `organizations`, `vcs`, `status`, `public`, `portfolio`, ...). The former `documents` API, `webhooks/verification` and `recruiter/saved-searches` / `recruiter/verify-certificate` routes were removed (see [DATABASE-SCHEMA.md](DATABASE-SCHEMA.md)). |
+| `src/app/api/` | 82 `route.ts` files: `admin` (12, including `admin/vcs/resign`), `recruiter` (9), `auth` (16, including `login`, `signout` and `password-reset/{request,verify,update}`), `certificates` (14, including `[id]/file`), `v2` (8, super-admin organization management), `transparency` (4), and smaller groups (`analytics`, `client-error`, `credentials/sd`, `health`, `organizations`, `vcs`, `status`, `public`, `portfolio`, ...). The former `documents` API, `webhooks/verification` and `recruiter/saved-searches` / `recruiter/verify-certificate` routes were removed (see [DATABASE-SCHEMA.md](DATABASE-SCHEMA.md)). |
 | `src/lib/api/` | Route helpers: `middleware/` (`withAuth`, `withRole`, `withSession`, `withSuperAdmin`, `withErrorHandler`), `utils/` (response helpers, validation, `authorize.ts` with `authorizeOrg`, `organization.ts` and `recruiter.ts` context resolution, `audit.ts` with `writeAudit`, role-change helpers). |
 | `src/lib/supabaseServer.ts` | Cookie-bound server client, service-role admin client, `getServerUserWithRole`, `requireRole`. |
-| `src/lib/supabase/` | `server.ts` (server client), `middleware.ts` (session refresh used by `src/middleware.ts`) and `cookieOptions.ts` (the HttpOnly / SameSite / Secure options passed to every server client). There is no browser client. See [SESSION-COOKIES.md](SESSION-COOKIES.md). |
+| `src/lib/supabase/` | `middleware.ts` (session refresh used by `src/middleware.ts`) and `cookieOptions.ts` (the HttpOnly / SameSite / Secure options passed to every server client). There is no browser client. See [SESSION-COOKIES.md](SESSION-COOKIES.md). |
 | `src/lib/auth/` | Server-side login helpers: `postLogin.ts` (role and redirect decision used by `POST /api/auth/login`), `passwordRules.ts`, `findUserByEmail.ts`. `src/lib/authEvents.ts` signals login/logout between tabs. |
 | `src/hooks/` | `usePolling.ts` (visibility-aware polling used by the waiting pages) and `useSignedFileUrl.ts` (on-demand signed URL for a certificate file). |
 | `src/instrumentation.ts` | Next.js `onRequestError` hook: raises a throttled, redacted alert for unhandled errors. |
@@ -76,11 +76,11 @@ in HttpOnly cookies ([SESSION-COOKIES.md](SESSION-COOKIES.md)).
   `/signup`, sends faculty/recruiters whose `user_roles.approval_status` is `pending` (or `denied`, on their own
   section) to their waiting page, and returns 404 for `/test-*` and `/debug-*` in production. It does **not**
   enforce per-role page access (no 403s) and it does **not** run for `/api/*`.
-- **`/api/*` bypasses the middleware.** Every route must authenticate for itself. 72 of the 100 route files contain a
-  recognised guard (see "Guards in use" below); the 28 deliberately public ones (pre-login flows such as `auth/login`,
+- **`/api/*` bypasses the middleware.** Every route must authenticate for itself. 57 of the 82 route files contain a
+  recognised guard (see "Guards in use" below); the 25 deliberately public ones (pre-login flows such as `auth/login`,
   `auth/signout` and `auth/password-reset/{request,verify}`, public verification, health) are listed, with reasons, in
   `tests/security/route-inventory.test.ts`.
-- **44 route files call `createSupabaseAdminClient()`** (the service-role client) and a few more build one directly or
+- **41 route files call `createSupabaseAdminClient()`** (the service-role client) and a few more build one directly or
   reach it through shared helpers (`writeAudit`, `recruiterRoute`, the global rate limiter, the signed-URL helper). For
   those, RLS does not apply and the route's own checks are the only protection.
 
@@ -115,19 +115,19 @@ Number of route files (under `src/app/api`) that use each helper; a file can use
 
 | Helper | Route files |
 |--------|------------:|
-| `withRole` | 23 |
-| `withSuperAdmin` | 14 |
-| `withSession` | 13 |
-| `resolveAdminOrg` | 15 |
-| `recruiterRoute` | 9 |
-| `withAuth` | 8 |
+| `withRole` | 17 |
+| `withSuperAdmin` | 12 |
+| `withSession` | 12 |
+| `resolveAdminOrg` | 11 |
+| `recruiterRoute` | 6 |
+| `withAuth` | 7 |
 | `authorizeOrg` | 7 |
 | `assertSuperAdmin` | 5 |
-| direct `auth.getUser()` | 11 |
+| direct `auth.getUser()` | 10 |
 | `getServerUserWithRole` | 1 |
 | `withErrorHandler` | 0 |
 
-Related helper usage: `writeAudit` in 26 route files, `enforceRateLimit` (in-memory) in 23, `enforceGlobalRateLimit`
+Related helper usage: `writeAudit` in 22 route files, `enforceRateLimit` (in-memory) in 22, `enforceGlobalRateLimit`
 (Postgres-backed) in 12, `getOrganizationContext` in 6.
 
 ## Certificate lifecycle
@@ -158,6 +158,8 @@ Related helper usage: `writeAudit` in 26 route files, `enforceRateLimit` (in-mem
 4. **Issue credential** (`POST /api/certificates/issue`, or `issue: true` on `approve`): only for
    `verification_status = 'verified'`; the credential subject is rebuilt from the stored certificate (client-supplied
    claims are ignored) and the caller must be the owner or a reviewer in the certificate's organization.
+   When signing fails the approval stays. `GET /api/certificates/unissued` lists such certificates (approved, with no
+   credential of any status) for the reviewers of the organization, and the review page offers to issue them again.
 5. **Delete** (`DELETE /api/certificates/delete`): the owner (only while pending/rejected) or an administrator of the
    organization; credentials are revoked first, then the row and the stored file are removed.
 
@@ -171,8 +173,8 @@ Related helper usage: `writeAudit` in 26 route files, `enforceRateLimit` (in-mem
    `student_id`, `certificate_id`, `organization_id`, `issuer`, `issuance_date`, `credential` and `status = 'active'`.
    The database allows one active credential per certificate; a concurrent duplicate (unique violation `23505`) is
    answered with the existing credential. In production a development placeholder key makes issuing fail.
-2. **Verify.** Public, rate-limited endpoints (`GET /api/vcs/verify?vcId=urn:uuid:...`, `POST /api/certificates/verify`,
-   `POST /api/recruiter/verify-credential`) go through one service (`src/lib/vcVerify.ts`): signature against the
+2. **Verify.** Public, rate-limited endpoints (`GET /api/vcs/verify?vcId=urn:uuid:...`, `POST /api/certificates/verify`)
+   go through one service (`src/lib/vcVerify.ts`): signature against the
    issuer's keys chosen by `kid` (the current key plus any in `VC_ISSUER_PREVIOUS_PUBLIC_JWKS`), expiry, then a
    fail-closed lookup of `verifiable_credentials.status`. The keys are published at `/.well-known/jwks.json` and
    `/.well-known/did.json`; a third party can also verify offline (`../../verifier/README.md`).
@@ -247,7 +249,7 @@ Read in code: `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY`, `SUPA
 `VC_ISSUER_PREVIOUS_PUBLIC_JWKS`, `VC_VALIDITY_DAYS`, `NEXT_PUBLIC_ISSUER_DID`,
 `NEXT_PUBLIC_ISSUER_VERIFICATION_METHOD` (legacy; not used when signing), `GEMINI_API_KEY`, `GEMINI_MODEL`,
 `OCR_ENABLED`, `OCR_SERVICE_URL` (only reported by the health/env checks; no external OCR client uses it),
-`SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASS`, `SMTP_FROM`, `ENABLE_MONITORING`, and the optional
+`SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASS`, `SMTP_FROM`, and the optional
 `ALERT_WEBHOOK_URL` (https only; unset means no alerts, see [MONITORING.md](MONITORING.md)).
 `NEXT_PUBLIC_SUPABASE_ANON_KEY` holds the project's publishable (anon) key.
 Optional features: `VC_STATUS_LIST_ENABLED`, `TRANSPARENCY_LOG_ENABLED`, `TRANSPARENCY_LOG_SALT`,
@@ -258,9 +260,9 @@ browser; a test fails if such a name contains `SERVICE`, `SECRET` or `PRIVATE`.
 ## Known limitations
 
 - Rate limiting: the in-memory limiter is per instance (a best-effort brake on serverless) and covers most endpoints.
-  The Postgres-backed global limiter covers login completion, signup, the email checks, OCR, public verification, the
+  The Postgres-backed global limiter covers login, signup, the email checks, OCR, public verification, the
   public portfolio and the SD routes; it needs migration `20261016_02_rate_limits.sql` (applied automatically) and fails open to
-  the in-memory limiter when the database call fails. Login and password reset use the in-memory limiter only. Fixed
+  the in-memory limiter when the database call fails. Password reset uses the in-memory limiter only. Fixed
   windows allow a burst of up to twice the limit across a window boundary.
 - The original schema is not in the repository as a baseline; behaviour that depends on policies outside the
   migrations cannot be reviewed here.

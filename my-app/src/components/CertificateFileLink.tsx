@@ -44,7 +44,7 @@ export function CertificateFileLink({ certificateId, className, title, children 
         {children}
       </button>
       {error && (
-        <span role="alert" className="text-xs text-red-300">
+        <span role="alert" className="text-sm text-refused">
           {error}
         </span>
       )}

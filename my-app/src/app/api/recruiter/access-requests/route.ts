@@ -27,7 +27,7 @@ export const GET = withSession(async (_request, { user }) => {
 
   const { data: requests, error: requestsError } = await adminClient
     .from('user_roles')
-    .select('organization_id, approval_status, created_at, approved_at')
+    .select('organization_id, approval_status, created_at, approved_at, approval_notes')
     .eq('user_id', user.id)
     .eq('role', 'recruiter')
     .not('organization_id', 'is', null)
@@ -43,11 +43,13 @@ export const GET = withSession(async (_request, { user }) => {
     approval_status: string;
     created_at: string;
     approved_at: string | null;
+    approval_notes: string | null;
   }) => ({
     organization_id: req.organization_id,
     status: req.approval_status,
     requested_at: req.created_at,
     approved_at: req.approved_at,
+    reason: req.approval_status === 'denied' ? req.approval_notes : null,
   }));
 
   return NextResponse.json({ success: true, data: accessRequests });

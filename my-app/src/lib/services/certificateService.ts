@@ -14,12 +14,14 @@
  * optional collaborators) as arguments so they can be tested with a fake client.
  */
 
+import { holderCode } from '@/lib/holderName';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { signCredential } from '@/lib/vc';
 import { allocateStatusEntry, markCredentialsRevoked, recordStatusColumns, type StatusListDb } from '@/lib/statusList';
 import { getIssuerDID } from '@/lib/envValidator';
 import { logger } from '@/lib/logger';
 import { writeAudit as writeAuditRow } from '@/lib/api/utils/audit';
+import { isApprovedRow } from '@/lib/api/utils/roles';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -77,10 +79,9 @@ const CREDENTIAL_REVOKING: ReadonlySet<string> = new Set(['verified->rejected', 
 // Actor helpers
 // ---------------------------------------------------------------------------
 
-/** A role row counts only when its approval is not pending/denied/rejected. */
+/** A role row counts only when it is approved (same rule as everywhere else). */
 export function isApprovedRole(row: RoleRow): boolean {
-  const s = row.approval_status;
-  return s === undefined || s === null || s === 'approved';
+  return isApprovedRow(row);
 }
 
 /**
@@ -121,7 +122,7 @@ export async function resolveActor(db: SupabaseClient, userId: string): Promise<
     .eq('user_id', userId);
   if (error) {
     logger.error('[certificateService] Failed to load user roles', error);
-    return { id: userId, roles: [] };
+    throw new Error('Failed to load user roles');
   }
   return { id: userId, roles: (data ?? []) as RoleRow[] };
 }
@@ -247,7 +248,7 @@ export const defaultNotifier: Notifier = async n => {
       studentName: data.user.user_metadata?.full_name || email.split('@')[0] || 'Student',
       certificateTitle: n.certificateTitle,
       institution: n.institution,
-      portfolioUrl: `${getBaseUrl()}/public/portfolio/${n.studentId}`,
+      dashboardUrl: `${getBaseUrl()}/student/dashboard`,
     };
     if (n.outcome === 'approved') await emailService.sendCertificateApproved(email, payload);
     else await emailService.sendCertificateRejected(email, payload);
@@ -420,7 +421,8 @@ export async function applyCertificateTransition(db: SupabaseClient, params: App
     const revoke = await revokeAllCredentialsForCertificate(
       writer,
       certificateId,
-      params.notes || (action === 'revert' ? 'Approval reverted by reviewer' : 'Certificate rejected after verification')
+      // The public check returns this text; the reviewer's own notes stay in the audit log
+      action === 'revert' ? 'Approval reverted by reviewer' : 'Certificate rejected after verification'
     );
     if (!revoke.ok) {
       // Compensate: never leave a non-verified certificate with live credentials.
@@ -551,7 +553,34 @@ export async function issueCredentialForCertificate(
     return { ok: true, vc: { ...first.credential, id: first.id }, reused: true };
   }
 
-  const issuerDid = getIssuerDID();
+  // Someone withdrew this credential. The student must not be able to undo that by asking for a
+  // new one; a reviewer can, by looking at the certificate again.
+  if (isOwner) {
+    const { data: withdrawn, error: withdrawnError } = await writer
+      .from('verifiable_credentials')
+      .select('id')
+      .eq('certificate_id', certificateId)
+      .eq('status', 'revoked');
+    if (withdrawnError) {
+      logger.error('[certificateService] Failed to look up revoked credentials', withdrawnError);
+      return { ok: false, status: 500, code: 'db_error', error: 'Failed to look up existing credentials' };
+    }
+    if ((withdrawn ?? []).length > 0) {
+      return { ok: false, status: 409, code: 'revoked', error: 'This credential was revoked. Ask a faculty member to review the certificate again.' };
+    }
+  }
+
+  // Only a reviewer has compared the name with the document, so only a reviewer's issue binds it.
+  let boundName: string | undefined;
+  if (!isOwner) {
+    const { data: holder, error: holderError } = await writer
+      .from('profiles')
+      .select('full_name')
+      .eq('id', cert.student_id)
+      .maybeSingle();
+    if (holderError) logger.error('[certificateService] Failed to read the holder name', holderError);
+    boundName = holderCode(cert.id, (holder as { full_name?: string | null } | null)?.full_name);
+  }
 
   // Revocation status-list slot (only when VC_STATUS_LIST_ENABLED=true; null otherwise or when
   // storage is unavailable, in which case the credential is issued without credentialStatus).
@@ -559,20 +588,29 @@ export async function issueCredentialForCertificate(
 
   // The proof's verificationMethod is `${issuerDid}#${kid}` of the key that actually signs,
   // so it resolves to a key in /.well-known/did.json.
-  const vc = await signCredential({
-    issuerDid,
-    credentialStatus: statusSlot?.entry,
-    credential: {
-      credentialSubject: {
-        id: cert.student_id,
-        certificateId: cert.id,
-        title: cert.title,
-        institution: cert.institution,
-        dateIssued: cert.date_issued,
-        description: cert.description ?? undefined,
+  let vc: Awaited<ReturnType<typeof signCredential>>;
+  try {
+    vc = await signCredential({
+      issuerDid: getIssuerDID(),
+      credentialStatus: statusSlot?.entry,
+      credential: {
+        credentialSubject: {
+          id: cert.student_id,
+          certificateId: cert.id,
+          title: cert.title,
+          institution: cert.institution,
+          dateIssued: cert.date_issued,
+          description: cert.description ?? undefined,
+          ...(boundName ? { holderCode: boundName } : {}),
+        },
       },
-    },
-  });
+    });
+  } catch (e) {
+    // Signing throws when the issuer key is missing or invalid. The approval is already saved by
+    // then, so callers need a result they can report rather than an exception.
+    logger.error('[certificateService] Failed to sign credential', e);
+    return { ok: false, status: 500, code: 'signing_failed', error: 'Failed to sign credential' };
+  }
 
   const now = new Date().toISOString();
   const { error: insertErr } = await writer.from('verifiable_credentials').insert({
@@ -594,6 +632,10 @@ export async function issueCredentialForCertificate(
       if (!winner.error && winner.rows.length > 0) {
         return { ok: true, vc: { ...winner.rows[0].credential, id: winner.rows[0].id }, reused: true };
       }
+    }
+    // 23514: the certificate stopped being verified while this credential was being signed
+    if ((insertErr as { code?: string }).code === '23514') {
+      return { ok: false, status: 403, code: 'not_verified', error: 'Only verified certificates can be issued as credentials' };
     }
     logger.error('[certificateService] Failed to store credential', insertErr);
     return { ok: false, status: 500, code: 'db_error', error: 'Failed to store credential' };

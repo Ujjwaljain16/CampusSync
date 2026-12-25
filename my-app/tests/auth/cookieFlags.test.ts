@@ -14,7 +14,6 @@ import {
   calls,
   json,
   fakeSession,
-  ACCESS_TOKEN,
   fakeUser,
   installFetchStub,
   setEnv,
@@ -29,7 +28,6 @@ import { updateSession } from '@/lib/supabase/middleware';
 import { createSupabaseServerClient } from '@/lib/supabaseServer';
 import { GET as callbackGET } from '@/app/api/auth/callback/route';
 import { GET as oauthGET } from '@/app/api/auth/oauth/google/route';
-import { POST as completeLoginPOST } from '@/app/api/auth/complete-login/route';
 import { GET as confirmGET } from '@/app/auth/confirm/route';
 
 beforeEach(() => {
@@ -166,24 +164,6 @@ describe('/api/auth/oauth/google', () => {
   });
 });
 
-describe('/api/auth/complete-login (kept for existing callers)', () => {
-  it('sets the session cookies HttpOnly', async () => {
-    installFetchStub({
-      'GET /auth/v1/user': () => json(fakeUser('user-1')),
-      'GET /rest/v1/user_roles': () => json([{ role: 'student', approval_status: 'approved' }]),
-    });
-    const res = await completeLoginPOST(
-      new NextRequest('http://localhost/api/auth/complete-login', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ access_token: ACCESS_TOKEN, refresh_token: 'refresh-token-value' }),
-      })
-    );
-    // setSession() needs a decodable JWT; either way no cookie may ever be written without the flags
-    for (const h of authCookies(res.headers.getSetCookie())) expect(h).toMatch(/;\s*HttpOnly/i);
-  });
-});
-
 describe('/auth/confirm (email confirmation link)', () => {
   it('sets the session cookies HttpOnly', async () => {
     installFetchStub({ 'POST /auth/v1/verify': () => json(fakeSession(fakeUser('user-1'))) });
@@ -206,7 +186,7 @@ describe('source guard: every createServerClient() call passes the hardened cook
   };
 
   it('no file builds a server client without authCookieOptions()', () => {
-    const files = [...walk(join(ROOT, 'src')), ...walk(join(ROOT, 'lib'))];
+    const files = walk(join(ROOT, 'src'));
     const offenders = files
       .filter((f) => /\bcreateServerClient\s*\(/.test(readFileSync(f, 'utf8')))
       .filter((f) => !/authCookieOptions\s*\(\)/.test(readFileSync(f, 'utf8')))

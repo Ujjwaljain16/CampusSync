@@ -38,101 +38,55 @@ export async function middleware(req: NextRequest) {
 	const isPublic = isWellKnown || isAuthRoute || isPasswordResetRoute || isAuthCallbackRoute || isHome || req.nextUrl.pathname.startsWith('/public') || req.nextUrl.pathname === '/verify' || req.nextUrl.pathname === '/verify/sd' || isSetupRoute || isWaitingRoute;
 
 	if (req.nextUrl.pathname === '/transparency' || req.nextUrl.pathname.startsWith('/transparency/')) return NextResponse.next(); // public transparency log page
-	// Update session and get user
 	const { supabaseResponse, user, supabase } = await updateSession(req);
-	
-	if (isDev) {
-		logger.debug('Middleware - getUser', {
-			hasUser: !!user,
-			path: req.nextUrl.pathname
-		});
-	}
 
-	// If user is authenticated and trying to access login/signup, redirect based on role
-	if (user && isAuthRoute) {
-		if (isDev) logger.debug('Authenticated user accessing login/signup');
-		
-		// Check user's roles and approval status (user may have multiple roles)
-		const { data: roles, error: roleError } = await supabase
-			.from('user_roles')
-			.select('role, approval_status')
-			.eq('user_id', user.id);
-		
-		if (isDev) {
-			logger.debug('User roles loaded', { roles, roleError });
-		}
-		
-		// Check if user has faculty role with pending approval
-		const facultyRole = roles?.find(r => r.role === 'faculty');
-		if (facultyRole && facultyRole.approval_status === 'pending') {
-			if (isDev) logger.debug('Faculty with pending approval, redirecting to waiting page');
-			return NextResponse.redirect(new URL('/faculty/waiting', req.url));
-		}
-		
-	// Check if user has recruiter role with pending approval
-	const recruiterRole = roles?.find(r => r.role === 'recruiter');
-	if (recruiterRole && recruiterRole.approval_status === 'pending') {
-		if (isDev) logger.debug('Recruiter with pending approval, redirecting to waiting page');
-		return NextResponse.redirect(new URL('/recruiter/waiting', req.url));
-	}		// Otherwise redirect to dashboard
-		if (isDev) logger.debug('Authenticated user, redirecting to dashboard');
-		return NextResponse.redirect(new URL('/dashboard', req.url));
-	}
+	// A refreshed session lives only on supabaseResponse, so every redirect has to carry its cookies.
+	const redirectTo = (target: string | URL) => {
+		const response = NextResponse.redirect(new URL(target, req.url));
+		supabaseResponse.cookies.getAll().forEach((cookie) => response.cookies.set(cookie));
+		return response;
+	};
 
-	if (!isPublic && !user) {
-		if (isDev) logger.debug('Unauthenticated user accessing protected route, redirecting to login');
+	const path = req.nextUrl.pathname;
+
+	if (!user) {
+		if (isPublic) return supabaseResponse;
 		const loginUrl = new URL('/login', req.url);
-		loginUrl.searchParams.set('redirectedFrom', req.nextUrl.pathname);
-		return NextResponse.redirect(loginUrl);
+		loginUrl.searchParams.set('redirectedFrom', path);
+		return redirectTo(loginUrl);
 	}
 
-	// Check faculty approval status for protected faculty routes
-	if (user && req.nextUrl.pathname.startsWith('/faculty/') && !isWaitingRoute) {
-		const { data: roleData } = await supabase
-			.from('user_roles')
-			.select('role, approval_status')
-			.eq('user_id', user.id)
-			.eq('role', 'faculty')
-			.maybeSingle();
+	const inFaculty = path.startsWith('/faculty/') && !isWaitingRoute;
+	const inRecruiter = path.startsWith('/recruiter/') && !isWaitingRoute;
+	if (!isAuthRoute && !inFaculty && !inRecruiter && path !== '/dashboard') return supabaseResponse;
 
-		if (roleData && (roleData.approval_status === 'pending' || roleData.approval_status === 'denied')) {
-			if (isDev) logger.debug('Faculty user with pending/denied approval, redirecting to waiting');
-			return NextResponse.redirect(new URL('/faculty/waiting', req.url));
-		}
+	// A user may hold several rows (one per organization), so never read this with maybeSingle().
+	const { data: roles, error: roleError } = await supabase
+		.from('user_roles')
+		.select('role, approval_status')
+		.eq('user_id', user.id);
+	if (roleError) {
+		// Pages and API routes authorize on their own; this is only navigation.
+		logger.error('Middleware could not load roles', roleError);
+		return supabaseResponse;
 	}
 
-	// Check recruiter approval status for protected recruiter routes
-	if (user && req.nextUrl.pathname.startsWith('/recruiter/') && !isWaitingRoute) {
-		const { data: roleData } = await supabase
-			.from('user_roles')
-			.select('role, approval_status')
-			.eq('user_id', user.id)
-			.eq('role', 'recruiter')
-			.maybeSingle();
+	const rows = roles ?? [];
+	const isBlocked = (role: string) => {
+		const own = rows.filter((r) => r.role === role);
+		return own.length > 0 && !own.some((r) => r.approval_status === 'approved');
+	};
+	const hasApprovedRole = rows.some((r) => r.approval_status === 'approved');
 
-		if (roleData && (roleData.approval_status === 'pending' || roleData.approval_status === 'denied')) {
-			if (isDev) logger.debug('Recruiter user with pending/denied approval, redirecting to waiting');
-			return NextResponse.redirect(new URL('/recruiter/waiting', req.url));
-		}
-	}
+	if (inFaculty && isBlocked('faculty')) return redirectTo('/faculty/waiting');
+	if (inRecruiter && isBlocked('recruiter')) return redirectTo('/recruiter/waiting');
 
-	// IMPORTANT: Check recruiter approval when accessing /dashboard
-	// This handles OAuth flow where recruiters land on /dashboard after login
-	if (user && req.nextUrl.pathname === '/dashboard') {
-		const { data: roleData } = await supabase
-			.from('user_roles')
-			.select('role, approval_status')
-			.eq('user_id', user.id)
-			.eq('role', 'recruiter')
-			.maybeSingle();
-
-		if (roleData) {
-			// If recruiter has pending or denied approval, redirect to waiting page
-			if (roleData.approval_status === 'pending' || roleData.approval_status === 'denied') {
-				if (isDev) logger.debug('Recruiter accessing /dashboard with pending/denied approval, redirecting to waiting');
-				return NextResponse.redirect(new URL('/recruiter/waiting', req.url));
-			}
-		}
+	if (isAuthRoute || path === '/dashboard') {
+		// Signed in without any role yet (first Google sign-in): let them finish signup.
+		if (rows.length === 0 && path.startsWith('/signup')) return supabaseResponse;
+		if (!hasApprovedRole && isBlocked('faculty')) return redirectTo('/faculty/waiting');
+		if (!hasApprovedRole && isBlocked('recruiter')) return redirectTo('/recruiter/waiting');
+		if (isAuthRoute) return redirectTo('/dashboard');
 	}
 
 	return supabaseResponse;

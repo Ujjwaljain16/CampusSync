@@ -49,9 +49,10 @@ describe('dropped columns are gone from the shared types and UI', () => {
   });
 
   it('the admin dashboard derives super admin from role, not from user_roles.is_super_admin', () => {
-    const page = read('src/app/admin/dashboard/page.tsx');
-    expect(page).not.toContain('is_super_admin');
-    expect(page).toContain("role === 'super_admin'");
+    const session = read('src/components/features/admin/useAdminSession.ts');
+    expect(read('src/app/admin/dashboard/page.tsx')).toContain('useAdminSession');
+    for (const source of [session, read('src/app/admin/dashboard/page.tsx')]) expect(source).not.toContain('is_super_admin');
+    expect(session).toContain("role === 'super_admin'");
   });
 
   it('admin/roles does not select user_roles.is_super_admin', () => {

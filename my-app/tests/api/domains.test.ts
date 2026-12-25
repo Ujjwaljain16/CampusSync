@@ -180,6 +180,18 @@ describe('PUT/GET /api/admin/organizations/[orgId]/domains', () => {
     expect(orgRow(ORG_A).settings).toEqual({ timezone: 'UTC', allowed_email_domains: ['a.edu', 'a2.edu'] });
   });
 
+  it('PUT can change the list although a kept domain overlaps another organization', async () => {
+    harness.db.seed('organization_domains', [
+      { id: uuid(910), organization_id: ORG_A, domain: '*.b.edu' },
+      { id: uuid(911), organization_id: ORG_A, domain: 'a.edu' },
+    ]);
+    harness.signIn(ADMIN_A);
+    const put = (domains: string[]) => orgPUT(req('/x', { method: 'PUT', body: { domains } }), params({ orgId: ORG_A }));
+    expect((await put(['*.b.edu'])).status).toBe(200);
+    expect(orgRow(ORG_A).settings).toEqual({ timezone: 'UTC', allowed_email_domains: ['*.b.edu'] });
+    expect((await put(['*.b.edu', 'b.edu'])).status).toBe(409);
+  });
+
   it('PUT maps the trigger unique violation to 409', async () => {
     harness.signIn(ADMIN_A);
     harness.db.failures['organizations.update'] = unique;

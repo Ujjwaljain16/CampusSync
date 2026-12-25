@@ -59,7 +59,7 @@ the **ratios between before and after** are comparable across runs.
 | Credential lookup by certificate | `q4_vc_lookup_OLD.sql` / `_NEW.sql` | `.contains('credential', { credentialSubject: { certificateId } })` in `certificateService.ts` at `5d3bdce`; after: `.eq('certificate_id', ...)` | **same predicate** (`credential @> {...}` plus `status = 'active'`) |
 | A student's certificates | `q2_student_certs.sql` | `certificates/mine` | same columns and ordering; the benchmark omits the `organization_id IN (...)` filter the route adds |
 | Role lookup | `q6_role_lookup.sql` | `getOrganizationContext` in `src/lib/api/utils/organization.ts` | same columns, filter and ordering |
-| Audit log, latest rows of an organization | `q5_audit_org.sql` | `admin/dashboard` | same filter and ordering; the benchmark returns 50 rows, the route 10 |
+| Audit log, latest rows of an organization | `q5_audit_org.sql` | `admin/dashboard` (route since removed) | same filter and ordering; the benchmark returns 50 rows, the route returned 10 |
 | Top 50 pending certificates of an organization | `q1_review_queue.sql` | `certificates/pending` | **not the same**: the route has **no LIMIT** and uses `select *`. This measures a paginated top-50 access pattern with fewer columns. |
 | All pending certificates of an organization, `select *` | `q1b_review_queue_unbounded.sql` | `certificates/pending` | **mirrors the route** (no LIMIT, every column; about 1,250 rows per call in this data set) |
 | Insert a certificate | `q7_insert_OLD.sql` / `_NEW.sql` | `certificates/create` | the columns are a subset of what the route writes |

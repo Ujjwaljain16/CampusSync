@@ -81,11 +81,10 @@ export async function GET(request: NextRequest) {
 		.from('profiles')
 		.select('id, email')
 		.eq('id', user.id)
-		.single();
+		.maybeSingle();
 
 	// If no profile exists, this user hasn't completed signup - redirect to signup
 	if (!existingProfile) {
-		console.log(`OAuth user ${user.id} has no profile - redirecting to signup`);
 		// If user metadata signals a recruiter signup or invited role, pass role in query
 		const roleFromMeta = user.user_metadata?.signup_type || user.user_metadata?.invited_role;
 		const qs = new URLSearchParams({
@@ -105,28 +104,21 @@ export async function GET(request: NextRequest) {
 	}
 
 	// User exists, check for role and approval status for proper redirect
-	console.log(`OAuth user ${user.id} has existing profile`);
 	
-	// Check if user is a recruiter and their approval status
-	const { data: recruiterRole } = await supabase
+	// A recruiter holds a platform row plus one per organization; any approved row lets them in
+	const { data: recruiterRoles } = await supabase
 		.from('user_roles')
 		.select('role, approval_status')
 		.eq('user_id', user.id)
-		.eq('role', 'recruiter')
-		.maybeSingle();
+		.eq('role', 'recruiter');
 	
-	// If user is a recruiter with pending/denied approval, redirect to waiting page
-	if (recruiterRole) {
-		console.log(`OAuth recruiter found with approval status: ${recruiterRole.approval_status}`);
-		if (recruiterRole.approval_status === 'pending' || recruiterRole.approval_status === 'denied') {
-			console.log(`Redirecting recruiter to waiting page`);
-			const waitingUrl = `${base}/recruiter/waiting`;
-			const redirectResponse = NextResponse.redirect(waitingUrl);
-			cookieStore.forEach(({ name, value, options }) => {
-				redirectResponse.cookies.set(name, value, options);
-			});
-			return redirectResponse;
-		}
+	if (recruiterRoles?.length && !recruiterRoles.some((r) => r.approval_status === 'approved')) {
+		const waitingUrl = `${base}/recruiter/waiting`;
+		const redirectResponse = NextResponse.redirect(waitingUrl);
+		cookieStore.forEach(({ name, value, options }) => {
+			redirectResponse.cookies.set(name, value, options);
+		});
+		return redirectResponse;
 	}
 	// SECURITY: Roles are never assigned here from user_metadata (it is user-editable)
 	// nor from hard-coded email lists. Invited users have their role row pre-created

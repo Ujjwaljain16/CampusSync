@@ -209,7 +209,7 @@ handle the unique violation (`23505`) the one-active-credential index can raise 
 
 | table | signed-in user | organization staff | recruiter | notes |
 |---|---|---|---|---|
-| `certificates` | insert own (pending only), read own | read / update (approved reviewers of that organization) | read verified of organizations they have approved access to | deletes only via backend |
+| `certificates` | read own | read (approved reviewers of that organization) | read verified of organizations they have approved access to | all writes only via backend (from `20261225_01_client_write_grants`) |
 | `verifiable_credentials` | read own | update (revocation) by approved staff of the owner's organization | via the backend | insert/delete backend only after step 06 |
 | `audit_logs` | read rows they caused | admin and above read the organization's rows | | no client writes after step 05 |
 | `user_roles`, `role_requests` | own rows; self-service pending request | org admins manage lower ranks (rank >= 80 for roles, >= 60 for requests) | | primary admin protected by restrictive policies and triggers |
